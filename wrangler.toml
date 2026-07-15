@@ -1,0 +1,11 @@
+# Cloudflare Worker (static assets) for the Geospatial Portal site.
+# Assets-only Worker: Eleventy builds to ./_site, which Cloudflare serves directly.
+name = "geospatialportal-org"
+compatibility_date = "2025-09-23"
+
+[assets]
+directory = "./_site"
+# Serve /path/ -> /path/index.html and redirect /path -> /path/ (matches Eleventy output).
+html_handling = "auto-trailing-slash"
+# Serve the built 404.html (with a 404 status) for unmatched paths.
+not_found_handling = "404-page"

@@ -1,0 +1,18 @@
+{%- if breadcrumbs and breadcrumbs.length > 1 -%}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <ol>
+    {%- for crumb in breadcrumbs -%}
+      <li class="breadcrumb-item">
+        {%- if crumb.isCurrent -%}
+          <span aria-current="page">{{ crumb.navTitle }}</span>
+        {%- else -%}
+          <a href="{{ site.url }}{{ crumb.url }}">{{ crumb.navTitle }}</a>
+        {%- endif -%}
+      </li>
+    {%- endfor -%}
+  </ol>
+</nav>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{%- for crumb in breadcrumbs -%}{"@type":"ListItem","position":{{ loop.index }},"name":{{ crumb.navTitle | dump | safe }},"item":{{ (site.url + crumb.url) | dump | safe }}}{%- if not loop.last -%},{%- endif -%}{%- endfor -%}]}
+</script>
+{%- endif -%}

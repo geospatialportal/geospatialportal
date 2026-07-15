@@ -1,0 +1,78 @@
+{%- set metaTitle = metaTitle or ((navTitle + " · " + site.pwaShortName) if navTitle else site.name) -%}
+{%- set metaDesc = description or site.description -%}
+{%- set canonical = site.url + page.url -%}
+{%- set ogImage = site.url + "/assets/img/og-image.png" -%}
+{%- set ogType = "article" if navTitle else "website" -%}
+<!doctype html>
+<html lang="{{ site.lang }}">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+    <title>{{ metaTitle }}</title>
+    <meta name="description" content="{{ metaDesc }}" />
+    <link rel="canonical" href="{{ canonical }}" />
+    {%- if noindex %}
+    <meta name="robots" content="noindex, follow" />
+    {%- endif %}
+
+    <meta property="og:type" content="{{ ogType }}" />
+    <meta property="og:site_name" content="{{ site.name }}" />
+    <meta property="og:title" content="{{ metaTitle }}" />
+    <meta property="og:description" content="{{ metaDesc }}" />
+    <meta property="og:url" content="{{ canonical }}" />
+    <meta property="og:image" content="{{ ogImage }}" />
+    <meta property="og:locale" content="{{ site.locale }}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="{{ metaTitle }}" />
+    <meta name="twitter:description" content="{{ metaDesc }}" />
+    <meta name="twitter:image" content="{{ ogImage }}" />
+
+    {#- PWA + icons (all self-hosted) -#}
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="{{ site.themeColor }}" />
+    <meta name="color-scheme" content="light" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/icon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/assets/icons/icon-16.png" />
+    <link rel="icon" type="image/svg+xml" href="/assets/img/logo.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="{{ site.pwaShortName }}" />
+    <meta name="application-name" content="{{ site.pwaShortName }}" />
+
+    <link rel="stylesheet" href="/assets/css/style.css?v={{ assets.style }}" />
+    {%- if hasMath %}
+    <link rel="stylesheet" href="/assets/vendor/katex/katex.min.css?v={{ assets.katexCss }}" />
+    {%- endif %}
+
+    {%- if page.url == "/" %}
+    <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"WebSite","name":{{ site.name | dump | safe }},"alternateName":{{ site.shortName | dump | safe }},"url":{{ (site.url + "/") | dump | safe }},"description":{{ site.description | dump | safe }},"inLanguage":{{ site.lang | dump | safe }},"publisher":{"@type":"Organization","name":{{ site.name | dump | safe }},"url":{{ (site.url + "/") | dump | safe }},"logo":{"@type":"ImageObject","url":{{ ogImage | dump | safe }}}}}
+    </script>
+    {%- elif navTitle %}
+    <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"TechArticle","headline":{{ title | dump | safe }},"description":{{ metaDesc | dump | safe }},"url":{{ canonical | dump | safe }},"mainEntityOfPage":{{ canonical | dump | safe }},"inLanguage":{{ site.lang | dump | safe }},"image":{{ ogImage | dump | safe }},"datePublished":{{ (datePublished or (page.date | isoDate)) | dump | safe }},"dateModified":{{ (dateModified or (page.date | isoDate)) | dump | safe }},"author":{"@type":"Organization","name":{{ site.author | dump | safe }},"url":{{ (site.url + "/") | dump | safe }}},"publisher":{"@type":"Organization","name":{{ site.author | dump | safe }},"logo":{"@type":"ImageObject","url":{{ ogImage | dump | safe }}}}}
+    </script>
+    {%- else %}
+    <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"WebPage","name":{{ metaTitle | dump | safe }},"description":{{ metaDesc | dump | safe }},"url":{{ canonical | dump | safe }},"inLanguage":{{ site.lang | dump | safe }},"isPartOf":{"@type":"WebSite","name":{{ site.name | dump | safe }},"url":{{ (site.url + "/") | dump | safe }}}}
+    </script>
+    {%- endif %}
+  </head>
+  <body>
+    {% include "partials/header.njk" %}
+    <main id="main" class="site-main">
+      {{ content | safe }}
+    </main>
+    {% include "partials/footer.njk" %}
+
+    <script src="/assets/js/main.js?v={{ assets.main }}" defer></script>
+    {%- if hasMermaid %}
+    <script src="/assets/vendor/mermaid.min.js?v={{ assets.mermaid }}"></script>
+    <script src="/assets/js/mermaid-init.js?v={{ assets.mermaidInit }}" defer></script>
+    {%- endif %}
+  </body>
+</html>

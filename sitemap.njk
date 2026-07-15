@@ -1,0 +1,15 @@
+---
+permalink: /sitemap.xml
+eleventyExcludeFromCollections: true
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{%- for item in collections.pages %}
+  <url>
+    <loc>{{ (site.url + item.url) | safe }}</loc>
+    <lastmod>{{ item.date | isoDate }}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>{% if item.url == "/" %}1.0{% elif item.url | split("/") | length <= 3 %}0.8{% else %}0.6{% endif %}</priority>
+  </url>
+{%- endfor %}
+</urlset>

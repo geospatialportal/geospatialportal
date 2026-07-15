@@ -1,0 +1,80 @@
+---
+layout: base.njk
+tags: page
+---
+{%- from "partials/icons.njk" import icon, sectionIcon, sectionAccent -%}
+<section class="hero">
+  <div class="container-wide hero-inner">
+    <div class="hero-main">
+      <img class="hero-logo" src="/assets/img/logo.svg" alt="{{ site.name }} logo" width="160" height="160" />
+      <h1 class="hero-title">Open-Source Geospatial Portal<br /><span class="hero-title-accent">Deployment &amp; Scaling</span></h1>
+      <p class="hero-tagline">{{ site.tagline }}</p>
+
+      <div class="hero-cta">
+        {%- for section in nav.sections -%}
+          <a class="cta-button {{ sectionAccent(section.slug) }}" href="{{ site.url }}{{ section.url }}">
+            {{ sectionIcon(section.slug, "cta-icon") }}
+            <span class="cta-text">{{ section.navTitle }}</span>
+            {{ icon("arrow-right", "cta-arrow") }}
+          </a>
+        {%- endfor -%}
+      </div>
+    </div>
+
+    <div class="hero-body">
+      <p>Running an open-source geospatial portal in production is a systems problem, not a single
+        install. This is a practical, operations-first reference for the teams who keep
+        <strong>GeoNode</strong>, <strong>MapProxy</strong>, <strong>TileServer GL</strong> and the wider
+        OGC stack online — GIS administrators, open-source maintainers, platform engineers, and
+        government technology teams.</p>
+      <p>Every guide is written for the realities of scale: zero-trust security boundaries,
+        reproducible infrastructure-as-code, automated metadata pipelines, and CI/CD deployment
+        patterns that survive traffic spikes and regional outages. The material is organised into
+        three areas, each drilling from architectural overview down to copy-ready configuration.</p>
+      <p>Start with a section below, or jump straight to a deep-dive. Code blocks are validated and
+        copy-ready, navigation is cross-linked, and the whole site works offline once installed.</p>
+    </div>
+  </div>
+</section>
+
+{%- if nav.featured.length -%}
+<section class="featured container-wide">
+  <div class="featured-head">
+    <h2 class="section-overview-heading">Start here</h2>
+    <p class="featured-lead">Flagship deep-dives — copy-ready configuration for the problems teams hit first in production.</p>
+  </div>
+  <div class="featured-grid">
+    {%- for page in nav.featured -%}
+    <article class="featured-card {{ sectionAccent(page.sectionSlug) }}">
+      <span class="featured-eyebrow">{{ sectionIcon(page.sectionSlug, "featured-eyebrow-icon") }}{{ page.sectionTitle }}</span>
+      <h3 class="featured-card-title"><a href="{{ site.url }}{{ page.url }}">{{ page.navTitle }}</a></h3>
+      {%- if page.description -%}<p class="featured-card-desc">{{ page.description }}</p>{%- endif -%}
+      <a class="featured-card-more" href="{{ site.url }}{{ page.url }}">Read the guide {{ icon("arrow-right", "more-arrow") }}</a>
+    </article>
+    {%- endfor -%}
+  </div>
+</section>
+{%- endif -%}
+
+<section class="sections container-wide">
+  <h2 class="section-overview-heading">Explore the content</h2>
+  <div class="section-grid">
+    {%- for section in nav.sections -%}
+    <article class="section-card {{ sectionAccent(section.slug) }}">
+      <header class="section-card-head">
+        <span class="section-card-icon">{{ sectionIcon(section.slug) }}</span>
+        <h3 class="section-card-title"><a href="{{ site.url }}{{ section.url }}">{{ section.navTitle }}</a></h3>
+      </header>
+      <p class="section-card-desc">{{ section.description }}</p>
+      {%- if section.children.length -%}
+      <ul class="section-card-links">
+        {%- for child in section.children -%}
+        <li><a href="{{ site.url }}{{ child.url }}">{{ icon("chevron-right", "link-chevron") }}<span>{{ child.navTitle }}</span></a></li>
+        {%- endfor -%}
+      </ul>
+      {%- endif -%}
+      <a class="section-card-more" href="{{ site.url }}{{ section.url }}">Open section {{ icon("arrow-right", "more-arrow") }}</a>
+    </article>
+    {%- endfor -%}
+  </div>
+</section>

@@ -1,0 +1,42 @@
+{%- from "partials/icons.njk" import icon -%}
+{%- if related and (related.children.length or related.siblings.length or related.parent) -%}
+<aside class="related" aria-label="Related pages">
+  {%- if related.children.length -%}
+  <section class="related-group">
+    <h2 class="related-heading">Dig deeper</h2>
+    <ul class="card-grid">
+      {%- for item in related.children -%}
+      <li class="card">
+        <a class="card-link" href="{{ site.url }}{{ item.url }}">
+          <span class="card-title">{{ item.navTitle }} {{ icon("arrow-right", "card-arrow") }}</span>
+          {%- if item.description %}<span class="card-desc">{{ item.description }}</span>{%- endif %}
+        </a>
+      </li>
+      {%- endfor -%}
+    </ul>
+  </section>
+  {%- endif -%}
+
+  {%- if related.siblings.length -%}
+  <section class="related-group">
+    <h2 class="related-heading">Related pages</h2>
+    <ul class="card-grid">
+      {%- for item in related.siblings -%}
+      <li class="card">
+        <a class="card-link" href="{{ site.url }}{{ item.url }}">
+          <span class="card-title">{{ item.navTitle }} {{ icon("arrow-right", "card-arrow") }}</span>
+          {%- if item.description %}<span class="card-desc">{{ item.description }}</span>{%- endif %}
+        </a>
+      </li>
+      {%- endfor -%}
+    </ul>
+  </section>
+  {%- endif -%}
+
+  {%- if related.parent -%}
+  <p class="related-up">
+    <a href="{{ site.url }}{{ related.parent.url }}" class="back-link">{{ icon("arrow-right", "back-arrow") }}<span>Back to {{ related.parent.navTitle }}</span></a>
+  </p>
+  {%- endif -%}
+</aside>
+{%- endif -%}

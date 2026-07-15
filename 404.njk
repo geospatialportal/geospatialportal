@@ -1,0 +1,23 @@
+---
+layout: base.njk
+permalink: /404.html
+metaTitle: Page not found · Geospatial Portal
+description: The page you requested could not be found. Browse the main sections or return to the homepage.
+noindex: true
+eleventyExcludeFromCollections: true
+---
+{%- from "partials/icons.njk" import icon, sectionIcon -%}
+<section class="container error-page">
+  <p class="error-code">404</p>
+  <h1 class="error-title">We couldn't find that page</h1>
+  <p class="error-text">The page may have moved, or you may be offline. Try one of the main
+    sections, or head back to the homepage.</p>
+  <p class="error-actions">
+    <a class="cta-button accent-teal" href="/">{{ icon("home", "cta-icon") }}<span class="cta-text">Go home</span></a>
+  </p>
+  <ul class="error-links">
+    {%- for section in nav.sections -%}
+    <li><a href="{{ section.url }}">{{ sectionIcon(section.slug) }}<span>{{ section.navTitle }}</span></a></li>
+    {%- endfor -%}
+  </ul>
+</section>

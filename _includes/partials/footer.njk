@@ -1,0 +1,29 @@
+{%- from "partials/icons.njk" import icon, sectionIcon -%}
+<footer class="site-footer">
+  <div class="container-wide footer-inner">
+    <div class="footer-brand">
+      <img class="footer-logo" src="/assets/img/logo.svg" alt="" width="36" height="36" />
+      <div>
+        <p class="footer-name">{{ site.name }}</p>
+        <p class="footer-tagline">{{ site.tagline }}</p>
+      </div>
+    </div>
+
+    <nav class="footer-nav" aria-label="Footer">
+      <p class="footer-heading">Sections</p>
+      <ul>
+        <li><a href="{{ site.url }}/">{{ icon("home") }}<span>Home</span></a></li>
+        {%- for section in nav.sections -%}
+          <li><a href="{{ site.url }}{{ section.url }}">{{ sectionIcon(section.slug) }}<span>{{ section.navTitle }}</span></a></li>
+        {%- endfor -%}
+      </ul>
+    </nav>
+  </div>
+
+  <div class="container-wide footer-bottom">
+    <p>&copy; {{ site.buildYear }} {{ site.name }}.</p>
+    <a class="footer-social" href="{{ site.github }}" rel="noopener" aria-label="{{ site.shortName }} on GitHub">
+      {{ icon("github", "footer-social-icon") }}<span>GitHub</span>
+    </a>
+  </div>
+</footer>

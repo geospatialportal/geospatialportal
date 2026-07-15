@@ -1,0 +1,33 @@
+{%- from "partials/icons.njk" import icon, sectionIcon -%}
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="container-wide header-inner">
+    <a class="brand" href="{{ site.url }}/"{% if page.url == "/" %} aria-current="page"{% endif %}>
+      <img class="brand-logo" src="/assets/img/logo.svg" alt="" width="40" height="40" />
+      <span class="brand-name">{{ site.shortName }}</span>
+    </a>
+
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation menu">
+      {{ icon("menu", "nav-toggle-icon nav-toggle-open") }}
+      {{ icon("close", "nav-toggle-icon nav-toggle-close") }}
+    </button>
+
+    <nav id="site-nav" class="site-nav" aria-label="Primary">
+      <ul class="nav-list">
+        <li>
+          <a class="nav-link{% if page.url == '/' %} is-active{% endif %}" href="{{ site.url }}/"{% if page.url == "/" %} aria-current="page"{% endif %}>
+            {{ icon("home") }}<span>Home</span>
+          </a>
+        </li>
+        {%- for section in nav.sections -%}
+          {%- set active = (page.url == section.url) or (page.url | startsWith(section.url)) -%}
+          <li>
+            <a class="nav-link{% if active %} is-active{% endif %}" href="{{ site.url }}{{ section.url }}"{% if active %} aria-current="page"{% endif %}>
+              {{ sectionIcon(section.slug) }}<span>{{ section.shortLabel }}</span>
+            </a>
+          </li>
+        {%- endfor -%}
+      </ul>
+    </nav>
+  </div>
+</header>
