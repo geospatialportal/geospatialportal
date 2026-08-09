@@ -24,9 +24,10 @@ This is a hands-on companion to [MapProxy vs TileServer GL for Tile Delivery](ht
 
 The harness below shows how the script turns a bounding extent into randomized tile requests, checks each response, and lets the thresholds decide the pass/fail exit code.
 
-<svg viewBox="0 0 900 430" role="img" aria-label="A k6 load-test harness: virtual users ramp up through staged stages, each iteration converts the bounding extent into a random z, x, y tile coordinate, requests it from the tile server under test, records the http request duration, and at the end the p95 and p99 thresholds decide whether the run passes or fails" xmlns="http://www.w3.org/2000/svg" style="max-width:900px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="8 54 884 295" role="img" aria-label="A k6 load-test harness: virtual users ramp up through staged stages, each iteration converts the bounding extent into a random z, x, y tile coordinate, requests it from the tile server under test, records the http request duration, and at the end the p95 and p99 thresholds decide whether the run passes or fails" xmlns="http://www.w3.org/2000/svg" style="max-width:884px;width:100%;height:auto;font-family:inherit">
   <title>k6 tile-latency harness from staged virtual users to a threshold pass or fail</title>
   <desc>Staged virtual users ramp from zero to a plateau and back down. Each virtual-user iteration picks a random zoom then a random x and y column and row inside the configured bounding extent, builds the tile URL, and sends an HTTP GET to the tile server under test. The response feeds a check for status 200 and a non-empty body, and its duration is recorded into the http_req_duration metric. When the run ends, the p95 and p99 thresholds plus the failure-rate threshold evaluate the collected metrics and set the process exit code to pass or fail. A summary JSON is exported alongside.</desc>
+  <rect x="8" y="54" width="884" height="295" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-k6-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-k6-acc" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -198,6 +199,43 @@ export TILE_PATH="/data/basemap/{z}/{x}/{y}.pbf"
 k6 run --summary-export tileserver-warm.json tile-latency.js
 ```
 
+## A benchmark that requests the same tile is not a benchmark
+
+The single most common way a tile benchmark misleads is by having an unrealistic access pattern. Hammering one URL measures the cache and nothing else; requesting uniformly random tiles across the whole pyramid measures the renderer and nothing else. Real traffic is neither — it is heavily skewed towards a few popular areas and shallow zooms, with a long tail of everything else, and the hit ratio that results is the number that determines observed latency.
+
+<svg viewBox="0 0 790 244" role="img" aria-label="Three access patterns and what each one actually measures. A single repeated tile measures cache lookup only and produces an unrealistically fast result. Uniform random tiles across the pyramid measure the renderer only and produce an unrealistically slow result. A skewed pattern, with most requests concentrated on popular areas and shallow zooms and a long tail elsewhere, reproduces the real hit ratio and measures the system as users experience it." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Access pattern decides what a tile benchmark measures</title>
+  <desc>Three columns — one tile, uniform random, and skewed — each with the hit ratio it produces, what it measures, and the error it introduces.</desc>
+  <rect x="0" y="0" width="790" height="244" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="248" height="204" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="138" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">One tile, repeated</text>
+  <text x="138" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">hit ratio: 100%</text>
+  <text x="138" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">measures: cache lookup and</text>
+  <text x="138" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the network path</text>
+  <text x="138" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">error: reports a system that</text>
+  <text x="138" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">will look far slower in production</text>
+  <text x="138" y="200" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">useful only as a ceiling</text>
+  <rect x="272" y="24" width="248" height="204" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="396" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Uniform random</text>
+  <text x="396" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">hit ratio: near zero</text>
+  <text x="396" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">measures: the renderer at</text>
+  <text x="396" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">full cold-miss rate</text>
+  <text x="396" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">error: reports a system that</text>
+  <text x="396" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">will look far faster in production</text>
+  <text x="396" y="200" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">useful only as a floor</text>
+  <rect x="530" y="24" width="246" height="204" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="530" y="24" width="246" height="204" rx="9" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="653" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Skewed, like real traffic</text>
+  <text x="653" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">hit ratio: the one you observe</text>
+  <text x="653" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">measures: the system as</text>
+  <text x="653" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">users experience it</text>
+  <text x="653" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">build it from a day of access</text>
+  <text x="653" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">logs, sampled and replayed</text>
+  <text x="653" y="200" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the only one worth a threshold</text>
+</svg>
+
+Keep the first two patterns as bounding runs — they are genuinely useful for isolating a regression to the cache or the renderer — but never set a performance target from either. Derive the skewed pattern from real access logs, and regenerate it periodically, because the popular areas move when a new dataset is published or a story map is linked from a news site.
+
 ## Verification
 
 Confirm the run actually exercised the endpoint and that k6 honored the thresholds. A passing run exits `0`; a threshold breach exits `99`.
@@ -221,6 +259,42 @@ jq -n --argjson c "$(cat cold-summary.json)" --argjson w "$(cat warm-summary.jso
 ```
 
 A large cold/warm gap points at expensive cache misses — the case for pre-seeding MapProxy hot extents. A small gap with high absolute latency points at the network or the load generator, not the server. Wire the exit code into a pipeline gate so a regression in tail latency blocks a release, the same discipline covered in [Monitoring and Observability for Geospatial Portals](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/monitoring-and-observability-for-geospatial-portals/).
+
+## Reporting a result that stays true next month
+
+A benchmark number without its conditions is folklore, and tile benchmarks accumulate folklore quickly because so much affects them. Record the conditions alongside the number, in the same artefact, so that a future comparison is meaningful rather than an argument about whether the runs were alike.
+
+The minimum set is small: the access pattern and its source, the cache state at the start of the run, the concurrency, the tile format and size, the deployed versions of the renderer and its spatial libraries, and whether the run went through the production edge or straight to the service. Cache state deserves particular care — a run against a warm cache and a run after an invalidation are measuring different systems, and it is the one condition most often left unstated.
+
+<svg viewBox="0 0 780 216" role="img" aria-label="The conditions that must be recorded next to a tile benchmark result: the access pattern and its source, the cache state at the start, concurrency, tile format and size, deployed renderer and spatial library versions, and whether traffic went through the production edge. Without these a later comparison is not meaningful." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>The conditions that travel with the number</title>
+  <desc>Six recorded conditions grouped as workload, system and path, each with why it changes the result.</desc>
+  <rect x="0" y="0" width="780" height="216" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="240" height="176" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="24" width="240" height="176" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="134" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Workload</text>
+  <text x="34" y="80" font-size="11" fill="currentColor" opacity="0.88">access pattern and its source</text>
+  <text x="34" y="104" font-size="11" fill="currentColor" opacity="0.88">concurrency and ramp</text>
+  <text x="34" y="128" font-size="11" fill="currentColor" opacity="0.88">tile format and dimensions</text>
+  <text x="34" y="162" font-size="10.5" fill="currentColor" opacity="0.78">changes which component is</text>
+  <text x="34" y="178" font-size="10.5" fill="currentColor" opacity="0.78">being measured at all</text>
+  <rect x="266" y="24" width="240" height="176" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="386" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">System</text>
+  <text x="286" y="80" font-size="11" fill="currentColor" opacity="0.88">cache state at run start</text>
+  <text x="286" y="104" font-size="11" fill="currentColor" opacity="0.88">renderer version</text>
+  <text x="286" y="128" font-size="11" fill="currentColor" opacity="0.88">spatial library versions</text>
+  <text x="286" y="162" font-size="10.5" fill="currentColor" opacity="0.78">warm and cold runs are two</text>
+  <text x="286" y="178" font-size="10.5" fill="currentColor" opacity="0.78">different experiments</text>
+  <rect x="518" y="24" width="248" height="176" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="642" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Path</text>
+  <text x="538" y="80" font-size="11" fill="currentColor" opacity="0.88">through the production edge,</text>
+  <text x="538" y="104" font-size="11" fill="currentColor" opacity="0.88">or straight to the service</text>
+  <text x="538" y="128" font-size="11" fill="currentColor" opacity="0.88">client location and network</text>
+  <text x="538" y="162" font-size="10.5" fill="currentColor" opacity="0.78">bypassing the edge removes</text>
+  <text x="538" y="178" font-size="10.5" fill="currentColor" opacity="0.78">TLS, routing and rate limits</text>
+</svg>
+
+Report percentiles rather than averages, and report the error rate next to them: a p95 that improved because 4% of requests now fail fast is a regression wearing an improvement's clothes. Finally, run long enough to include at least one of whatever happens periodically in the environment — a seeding job, a cache expiry wave, a backup — because a benchmark that only ever runs in the quiet minutes describes a system nobody uses.
 
 ## Troubleshooting matrix
 

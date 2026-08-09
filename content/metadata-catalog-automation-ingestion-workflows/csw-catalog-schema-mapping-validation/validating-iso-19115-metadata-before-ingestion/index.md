@@ -30,6 +30,7 @@ A single schema check is never sufficient. XSD guarantees well-formedness and st
 <svg viewBox="0 0 760 588" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Multi-stage validation gate for one ISO 19115 record. The XML payload enters a strict parse (recover=False); if well-formed it advances to XSD validation, then Schematron business rules, then combined CRS and temporal checks, and only after passing every stage is the record ingested. Any malformed payload or any stage violation short-circuits to a single shared quarantine lane that logs the failing stage and XPath." style="width:100%;max-width:680px;display:block;margin:1.5rem auto">
   <title>ISO 19115 Multi-Stage Validation Gate</title>
   <desc>A top-to-bottom decision flow. An ISO 19115 XML payload enters a strict, non-recovering parse. If well-formed it passes to XSD structural validation, then to Schematron business rules, then to combined CRS and temporal referential checks; passing every stage routes the record to ingest. Malformed XML or a violation at any stage short-circuits right into one shared quarantine lane that is fail-closed and logs the failing stage plus XPath.</desc>
+  <rect x="0" y="0" width="760" height="588" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="vg-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.65"/>
@@ -225,6 +226,7 @@ validation:
 <svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Asynchronous validation gate routing records to two lanes. Records leave a bounded async queue and pass through four in-order stages — strict parse, XSD, Schematron, and CRS plus temporal checks. A record that clears every stage flows right into the catalog index; a violation at any stage drops down into a single fail-closed quarantine lane that records the stage and XPath to validate.jsonl." style="width:100%;max-width:720px;display:block;margin:1.5rem auto">
   <title>Asynchronous Validation Gate and Lane Routing</title>
   <desc>A horizontal pipeline. Records are drawn from a bounded async queue (max_concurrency=32) and passed through four ordered stages: strict parse, XSD, Schematron, and CRS plus temporal checks. Records passing all four stages flow into the catalog index on the right. A violation at any stage drops the record into one shared, fail-closed quarantine lane along the bottom that logs the failing stage and XPath to validate.jsonl.</desc>
+  <rect x="0" y="0" width="760" height="300" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="ag-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.65"/>
@@ -307,6 +309,31 @@ grep '"stage":"crs"' /var/log/ingest/validate.jsonl | tail -1
 ```
 
 A clean `xmllint` schema check, a `PASS` on the good record, a `crs`-stage `FAIL` on the bad one, and a matching quarantine entry confirm the gate is fail-closed and every rejection is auditable. Wire checks 2 and 3 into a pipeline gate so each promotion is honest.
+
+## Reporting failures in terms the publisher can act on
+
+A validation failure is usually somebody else's to fix, and whether it gets fixed depends almost entirely on how it is reported. A message naming an XPath and a schema constraint is precise, actionable by an engineer, and effectively useless to the person who wrote the record — who is a data custodian working in a metadata editor, not in XML.
+
+<svg viewBox="0 0 780 208" role="img" aria-label="Two forms of the same validation failure. A technical message naming an XPath and a schema constraint is precise but unactionable by a data custodian. A message naming the field as it appears in their editor, what was expected, what was found, and the record it belongs to is actionable. Both should be emitted, to different audiences." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>The same failure, reported two ways</title>
+  <desc>A technical form of a validation message beside a custodian-facing form, with the audience for each.</desc>
+  <rect x="0" y="0" width="780" height="208" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="368" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.55"/>
+  <text x="198" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Technical form</text>
+  <text x="34" y="80" font-size="11" fill="currentColor" opacity="0.88">element path and constraint identifier</text>
+  <text x="34" y="104" font-size="11" fill="currentColor" opacity="0.88">the parser's own wording</text>
+  <text x="34" y="136" font-size="11" fill="currentColor" opacity="0.85">audience: the ingestion team</text>
+  <text x="34" y="164" font-size="10.5" fill="currentColor" opacity="0.78">keep it — it is what a bug report needs</text>
+  <rect x="398" y="24" width="368" height="164" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="398" y="24" width="368" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="582" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Custodian form</text>
+  <text x="418" y="80" font-size="11" fill="currentColor" opacity="0.88">the field name as their editor shows it</text>
+  <text x="418" y="104" font-size="11" fill="currentColor" opacity="0.88">what was expected, what was found</text>
+  <text x="418" y="136" font-size="11" fill="currentColor" opacity="0.85">audience: whoever can fix the record</text>
+  <text x="418" y="164" font-size="10.5" fill="currentColor" opacity="0.78">plus the record title, so they can find it</text>
+</svg>
+
+Emit both from the same validation result rather than translating by hand later, and group the custodian-facing report by source and by rule rather than by record. A publisher who receives "forty records are missing a contact, here they are" acts on it once; the same information delivered as forty separate messages is filed as noise.
 
 ## Troubleshooting matrix
 

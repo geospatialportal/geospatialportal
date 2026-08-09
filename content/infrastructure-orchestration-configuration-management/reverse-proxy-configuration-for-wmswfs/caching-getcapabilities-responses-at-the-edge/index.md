@@ -31,6 +31,7 @@ The mechanism is a normalization step that folds equivalent requests onto one ke
 <svg viewBox="0 0 660 400" role="img" aria-label="A GetCapabilities request is normalized into a stable cache key, checked against the nginx cache for a hit or miss, served from the backend on a miss and stored with a short TTL, while a publish webhook purges the key out of band when layers change" xmlns="http://www.w3.org/2000/svg" style="max-width:660px;width:100%;height:auto;font-family:inherit">
   <title>Normalized cache key drives HIT or MISS while a publish webhook purges on layer change</title>
   <desc>An incoming GetCapabilities request enters a normalization step that lowercases the service, request, and version parameters, drops volatile parameters, and sorts what remains into a stable cache key. The key is looked up in the nginx proxy cache. A cache hit returns the stored document immediately. A cache miss forwards to the GeoServer backend, which assembles the capabilities document; nginx stores it with a short time to live and a Vary on Accept-Encoding, then returns it. Separately, a layer publish event calls a purge webhook that deletes the matching key from the cache out of band, so the next request is a miss that repopulates fresh content.</desc>
+  <rect x="0" y="0" width="660" height="400" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-cap-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-cap-purge" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -185,6 +186,42 @@ A capabilities document filtered by a user's permissions must never be served to
 
 When capabilities differ per tenant, front them with a per-user or per-tenant key rather than caching a single shared document. Load balancing across multiple backends behind this cache is handled in [Configuring HAProxy for WMS Load Balancing](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/reverse-proxy-configuration-for-wmswfs/configuring-haproxy-for-wms-load-balancing/).
 
+## The capabilities document is per-caller, and that is the whole problem
+
+A capabilities document looks like the ideal cache candidate: identical for every request, expensive to generate, and requested constantly by clients that refresh it on every session. It is only the first of those when the portal has no access control. As soon as layers are restricted — by tenant, by role, or by an agreement with a partner — the document becomes a function of who is asking, and caching it on the URL alone publishes the full layer inventory to everyone.
+
+<svg viewBox="0 0 790 230" role="img" aria-label="Three caching strategies for a capabilities document. Caching on the URL alone is fast but leaks the full layer inventory to every caller once any layer is restricted. Caching per authenticated principal is correct but multiplies stored variants. Caching per authorisation group is the practical middle, storing one variant per distinct set of visible layers." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Three ways to key a capabilities cache</title>
+  <desc>Three options — URL only, per principal, per authorisation group — each with the number of variants stored and the correctness consequence.</desc>
+  <rect x="0" y="0" width="790" height="230" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="248" height="190" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="138" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Key on URL only</text>
+  <text x="138" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">variants stored: one</text>
+  <text x="138" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">correct only when every</text>
+  <text x="138" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">layer is public</text>
+  <text x="138" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">otherwise: the inventory of</text>
+  <text x="138" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">restricted layers is published</text>
+  <text x="138" y="198" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">a leak with a 200 status</text>
+  <rect x="272" y="24" width="248" height="190" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="396" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Key per principal</text>
+  <text x="396" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">variants: one per user</text>
+  <text x="396" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">always correct</text>
+  <text x="396" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">cost: hit ratio collapses —</text>
+  <text x="396" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">most users appear rarely</text>
+  <text x="396" y="198" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">correct, and nearly pointless</text>
+  <rect x="530" y="24" width="246" height="190" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="530" y="24" width="246" height="190" rx="9" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="653" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Key per visible-layer set</text>
+  <text x="653" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">variants: one per distinct set</text>
+  <text x="653" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">correct, and small — most</text>
+  <text x="653" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">users share a set</text>
+  <text x="653" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">needs: a stable identifier for</text>
+  <text x="653" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the set, computed at the edge</text>
+  <text x="653" y="198" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the option worth building</text>
+</svg>
+
+The third option is the one to implement, and it hinges on producing a short, stable identifier for a caller's visible-layer set — a hash of the sorted layer names the caller may see, computed once per session from the authorisation decision and carried as a header. Anonymous public callers collapse to one variant, each agency to one more, and the cache stays small while the document stays correct.
+
 ## Verification
 
 Confirm the key is stable, hits are served from cache, and a publish purge forces a fresh fetch.
@@ -211,6 +248,37 @@ curl -s -o /dev/null -D - -H "Authorization: Bearer x" "http://maps.example.org/
 ```
 
 A `HIT` on the second, differently-cased request proves the key normalized; a `BYPASS` under an `Authorization` header proves per-user documents stay private.
+
+## Invalidating on publish, not on a timer
+
+The other half of the problem is freshness. A capabilities document changes when a layer is published, renamed, restyled, or withdrawn — events that are infrequent, unpredictable, and immediately visible to users, because a newly published layer that does not appear in the document is indistinguishable from a failed publish. A time-based expiry answers this badly in both directions: short enough to feel responsive means re-generating constantly for nothing, and long enough to be efficient means a publisher watching their new layer fail to appear for an hour.
+
+Drive invalidation from the publish event instead. The portal already knows when the layer registry changes; have that same transaction purge the cached variants, and let the expiry exist only as a backstop measured in hours rather than minutes.
+
+<svg viewBox="0 0 780 208" role="img" aria-label="Comparison of time-based expiry and event-driven invalidation for a capabilities cache. With a short expiry the document is regenerated constantly and is still briefly stale after a publish. With a long expiry regeneration is rare but a newly published layer is invisible for a long time. With event-driven purging on publish the document regenerates only when something changed and is correct within seconds." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Time-based expiry versus purging on publish</title>
+  <desc>Three rows comparing short expiry, long expiry and event-driven purge by regeneration frequency and how long a newly published layer stays invisible.</desc>
+  <rect x="0" y="0" width="780" height="208" fill="var(--surface,#fff)"/>
+  <text x="20" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">STRATEGY</text>
+  <text x="280" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">REGENERATES</text>
+  <text x="520" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">NEW LAYER INVISIBLE FOR</text>
+  <line x1="16" y1="36" x2="764" y2="36" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="44" width="748" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="72" font-size="12" font-weight="700" fill="currentColor">short expiry</text>
+  <text x="280" y="72" font-size="11" fill="currentColor" opacity="0.88">constantly, almost always for no change</text>
+  <text x="520" y="72" font-size="11" fill="currentColor" opacity="0.88">up to the expiry — still not immediate</text>
+  <rect x="16" y="98" width="748" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="126" font-size="12" font-weight="700" fill="currentColor">long expiry</text>
+  <text x="280" y="126" font-size="11" fill="currentColor" opacity="0.88">rarely — efficient</text>
+  <text x="520" y="126" font-size="11" fill="currentColor" opacity="0.88">up to an hour; publishers report it as a bug</text>
+  <rect x="16" y="152" width="748" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="152" width="748" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="20" y="180" font-size="12" font-weight="700" fill="currentColor">purge on publish</text>
+  <text x="280" y="180" font-size="11" fill="currentColor" opacity="0.88">only when the registry actually changed</text>
+  <text x="520" y="180" font-size="11" fill="currentColor" opacity="0.88">seconds — the next request regenerates</text>
+</svg>
+
+Purge every variant on a registry change rather than trying to work out which callers were affected. The document is cheap relative to a tile archive, the change is rare, and the alternative — reasoning about which authorisation groups could see the layer that just moved — is exactly the kind of cleverness that eventually leaves one group looking at a stale inventory.
 
 ## Troubleshooting matrix
 

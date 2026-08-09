@@ -21,6 +21,7 @@ The sequence below shows a successful cross-origin exchange — the browser's pr
 <svg viewBox="0 0 720 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cross-origin tile exchange sequence: the browser sends an OPTIONS preflight carrying the Origin header, the endpoint returns 204 with Access-Control-Allow-Origin and -Methods, the browser validates those headers, then issues the GET with crossOrigin anonymous and receives 200 with Allow-Origin and Vary Origin, leaving the canvas untainted" style="width:100%;max-width:720px;display:block;margin:1.5rem auto">
   <title>Successful CORS Preflight and Tile Fetch Sequence</title>
   <desc>An OpenLayers client and a cross-origin tile or feature endpoint complete a CORS exchange in four steps: an OPTIONS preflight carrying the Origin header; a 204 response carrying Access-Control-Allow-Origin and Access-Control-Allow-Methods; browser validation of those headers; then a GET issued with crossOrigin anonymous that returns 200 with Allow-Origin and Vary: Origin. The result is an untainted canvas where toDataURL works.</desc>
+  <rect x="0" y="0" width="720" height="380" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="cors-seq-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -162,6 +163,7 @@ The `map` block reflects only allowlisted origins and emits an empty header for 
 <svg viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where CORS headers are injected across a decoupled portal: the OpenLayers client sends an Origin-bearing request to either the edge nginx/Apache layer or the GeoNode control plane, both of which inject the CORS headers, while the MapProxy cache plane behind the edge stays origin-agnostic and adds none; the edge-to-cache boundary keys its cache on Vary Origin" style="width:100%;max-width:960px;display:block;margin:1.5rem auto">
   <title>CORS Header Injection Points Across the Portal Planes</title>
   <desc>The OpenLayers client issues requests carrying an Origin header. On the tile or data plane the request hits the edge nginx or Apache layer, which is where Access-Control-Allow-Origin and Vary: Origin are injected; behind it the MapProxy cache plane is origin-agnostic and emits no CORS headers, and the edge-to-cache boundary includes Vary: Origin in its cache key. On the control plane the request reaches GeoNode/GeoServer, where the django-cors-headers middleware injects the same headers. CORS is enforced at the edge and at GeoNode, never inside MapProxy.</desc>
+  <rect x="0" y="0" width="960" height="420" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="cors-lay-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -226,6 +228,55 @@ location / {
 ### 5. Scope credentials and OGC service boundaries
 
 Credentialed CORS widens the blast radius of a misconfiguration, so pair it with the access-control model. Restrict which OGC operations cross the boundary as described in [Security Boundary Mapping for OGC Services](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/security-boundary-mapping-for-ogc-services/), and bind allowlisted origins to tenant scope using the patterns in [Implementing RBAC for Multi-Tenant GIS Portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/). Keep the origin allowlist in infrastructure-as-code rather than hardcoded in application config, so a new agency domain is reviewed through the same pipeline as any other change.
+
+## Why `Vary: Origin` decides whether the cache is safe
+
+The single most damaging CORS mistake on a tiled portal is not a missing header — it is a correct header that gets cached against the wrong key. When the edge reflects the requesting origin into `Access-Control-Allow-Origin`, that response body is identical for every caller but its headers are not. A cache that keys only on the URL will happily store the response produced for `https://atlas.agency.gov` and replay it, headers and all, to a browser on `https://public.example.org`. The second browser then sees an `Allow-Origin` naming somebody else's site, refuses the response, and the map fails in a way that is invisible server-side: the tile was served with HTTP 200 and the access log shows nothing wrong.
+
+`Vary: Origin` fixes this by making the origin part of the cache key, so each allowed origin gets its own stored variant. The cost is real and worth stating plainly — the cache now holds one copy per origin per tile — which is why the allowlist should be short and why the tile plane behind the edge should stay origin-agnostic rather than emitting CORS headers of its own.
+
+<svg viewBox="0 0 800 268" role="img" aria-label="Two cache scenarios for a reflected Access-Control-Allow-Origin header. Without Vary Origin, one stored entry keyed on the URL alone is filled by the first origin and replayed to a second origin, whose browser blocks it. With Vary Origin, the cache stores one variant per origin and each browser receives a response naming its own origin." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Cache keying with and without Vary: Origin</title>
+  <desc>Upper row: two browsers on different origins share a single cache entry keyed on URL only; the second browser blocks the response. Lower row: the same two browsers hit a cache keyed on URL plus Origin and each receives a matching variant.</desc>
+  <defs><marker id="cors-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="800" height="268" fill="var(--surface,#fff)"/>
+  <text x="16" y="22" font-size="12" font-weight="700" fill="currentColor">No Vary — one entry keyed on the URL</text>
+  <rect x="16" y="34" width="150" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="91" y="58" text-anchor="middle" font-size="11" fill="currentColor">atlas.agency.gov</text>
+  <rect x="16" y="82" width="150" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="91" y="106" text-anchor="middle" font-size="11" fill="currentColor">public.example.org</text>
+  <line x1="168" y1="53" x2="222" y2="66" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <line x1="168" y1="101" x2="222" y2="88" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <rect x="232" y="46" width="212" height="62" rx="8" fill="var(--accent,#0d9488)" opacity="0.09"/>
+  <rect x="232" y="46" width="212" height="62" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="338" y="70" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">one stored entry</text>
+  <text x="338" y="90" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">Allow-Origin: atlas.agency.gov</text>
+  <line x1="446" y1="66" x2="500" y2="52" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <line x1="446" y1="88" x2="500" y2="102" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <text x="510" y="50" font-size="11.5" font-weight="600" fill="currentColor">first caller: map renders</text>
+  <text x="510" y="70" font-size="11" fill="currentColor" opacity="0.8">headers match its origin</text>
+  <text x="510" y="100" font-size="11.5" font-weight="600" fill="currentColor">second caller: blocked</text>
+  <text x="510" y="120" font-size="11" fill="currentColor" opacity="0.8">200 served, browser rejects, log looks clean</text>
+  <line x1="16" y1="140" x2="784" y2="140" stroke="currentColor" stroke-width="1" opacity="0.3"/>
+  <text x="16" y="164" font-size="12" font-weight="700" fill="currentColor">Vary: Origin — one variant per allowed origin</text>
+  <rect x="16" y="176" width="150" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="91" y="200" text-anchor="middle" font-size="11" fill="currentColor">atlas.agency.gov</text>
+  <rect x="16" y="222" width="150" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="91" y="246" text-anchor="middle" font-size="11" fill="currentColor">public.example.org</text>
+  <line x1="168" y1="195" x2="222" y2="195" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <line x1="168" y1="241" x2="222" y2="241" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <rect x="232" y="176" width="212" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"/>
+  <text x="338" y="200" text-anchor="middle" font-size="10.5" fill="currentColor">variant A · Allow-Origin: atlas…</text>
+  <rect x="232" y="222" width="212" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"/>
+  <text x="338" y="246" text-anchor="middle" font-size="10.5" fill="currentColor">variant B · Allow-Origin: public…</text>
+  <line x1="446" y1="195" x2="500" y2="195" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <line x1="446" y1="241" x2="500" y2="241" stroke="currentColor" stroke-width="1.6" marker-end="url(#cors-a)" opacity="0.6"/>
+  <text x="510" y="192" font-size="11.5" font-weight="600" fill="currentColor">both callers render</text>
+  <text x="510" y="212" font-size="11" fill="currentColor" opacity="0.8">cost: one cached copy per origin</text>
+  <text x="510" y="244" font-size="11" fill="currentColor" opacity="0.8">keep the allowlist short for this reason</text>
+</svg>
+
+If the portal serves a single public map and genuinely allows any origin, prefer a static `Access-Control-Allow-Origin: *` over reflection: it needs no `Vary`, caches as one object, and cannot leak an origin name. Reflection with `Vary` is the right answer only when the allowlist is real — when credentials, private layers, or per-tenant styling mean the set of permitted callers is smaller than "everyone".
 
 ## Verification
 

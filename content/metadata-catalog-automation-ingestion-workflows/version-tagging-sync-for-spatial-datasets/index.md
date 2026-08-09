@@ -19,6 +19,7 @@ The release pipeline below shows how a tagged snapshot moves from the artifact r
 <svg viewBox="0 0 1100 310" role="img" aria-label="Release pipeline for a tagged dataset snapshot: an immutable artifact registry feeds validation gates; passing snapshots reach the declarative sync workers, which propagate to a staging mirror and an edge tile-cache purge; the staging mirror clears a readiness probe to promote routing to the new tag and write the catalog and audit log, while gate failures are quarantined and a failed probe triggers an atomic rollback to the prior tag" xmlns="http://www.w3.org/2000/svg" style="max-width:1100px;width:100%;height:auto;font-family:inherit">
   <title>Tagged-snapshot release pipeline</title>
   <desc>A snapshot flows left to right. The artifact registry holds immutable tags and feeds the validation gates (checksum, geometry topology, CRS consistency, metadata completeness). On pass, the declarative sync workers propagate the snapshot to a staging mirror and issue a scoped edge tile-cache purge. The staging mirror is then checked by a readiness probe; on pass, routing is promoted to the new tag and the catalog and audit log are written. A failed gate diverts the snapshot to a quarantine-and-alert hold on the previous tag, and a failed readiness probe triggers an atomic rollback to the prior tag. No consumer ever observes a partial sync.</desc>
+  <rect x="0" y="0" width="1100" height="310" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-vt-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-vt-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -202,6 +203,7 @@ The tag-triggered sequence below runs on every publication, promoting only after
 <svg viewBox="0 0 560 580" role="img" aria-label="Tag-triggered promotion sequence: publishing a tag runs SHA-256 checksum verification, spatial-index regeneration, a scoped tile-cache purge, and metadata-record generation, then a validation-gate decision either promotes routing to the new tag or rolls back atomically to the previous tag" xmlns="http://www.w3.org/2000/svg" style="max-width:560px;width:100%;height:auto;font-family:inherit">
   <title>Tag-triggered promotion sequence</title>
   <desc>A vertical pipeline runs on every tag publication. Step one publishes the tag vX.Y.Z-YYYYMMDD. Step two verifies the SHA-256 checksum against the registry manifest. Step three regenerates the spatial index. Step four purges the tile cache for the exact versioned prefix. Step five generates the metadata record. A decision node then asks whether all validation gates pass: on yes, routing is promoted to the new tag; on no, the pipeline rolls back atomically to the previous tag. The steps are serialized by a distributed lock so two promotions never race on the same backend.</desc>
+  <rect x="0" y="0" width="560" height="580" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-vt2-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-vt2-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -252,6 +254,28 @@ The tag-triggered sequence below runs on every publication, promoting only after
 GitOps is what keeps the live state honest. The sync manifests are the source of truth, a reconciler (Argo CD or Flux) continuously diffs the declared tag against what each environment is actually serving, and any out-of-band edit — someone repointing a layer by hand — is flagged as drift and auto-healed back to the committed tag. This is the same reconciliation discipline applied to environments in [Syncing GeoNode Environments with Terraform](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/environment-parity-in-geospatial-ci-pipelines/syncing-geonode-environments-with-terraform/): the repository declares intent, the controller enforces it, and the audit log records every promotion, rollback, and routing change as an immutable event.
 
 For high-traffic portals, avoid live database migrations or in-place file replacement entirely. Promote with a blue-green or canary cutover: keep read traffic on the previous stable tag until the new snapshot passes its readiness probe (spatial-extent bounds, CRS alignment, metadata completeness), then flip the ingress in one atomic step. A canary can expose a small percentage of traffic to the new tag while monitoring query latency, tile-generation time, and spatial-join accuracy before full promotion.
+
+## Propagation Is Where a Tag Stops Being True
+
+A version tag is a claim that a specific artefact exists, unchanged, everywhere the portal serves it from. That claim holds at the moment of tagging and then has to survive propagation to every replica, cache, and downstream consumer — each of which acquires the new version at its own pace. Between the first and last of those, the portal is serving two versions simultaneously and telling every caller the same thing about which one they have.
+
+<svg viewBox="0 0 790 232" role="img" aria-label="The propagation window after a version tag. The catalogue record updates immediately, regional replicas within minutes, edge caches on expiry, and downstream consumers on their own harvest schedule. During the window the portal serves more than one version. Including the version in the response, rather than only in the catalogue, is what lets a caller tell which one they received." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>The window in which two versions are live at once</title>
+  <desc>Four consumers acquiring a new version at different times, and the mitigation of stamping the served version into every response.</desc>
+  <rect x="0" y="0" width="790" height="232" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Time to acquire a newly tagged version</text>
+  <rect x="16" y="36" width="120" height="30" rx="5" fill="var(--accent,#0d9488)" opacity="0.5"/>
+  <text x="146" y="56" font-size="11" fill="currentColor" opacity="0.9">catalogue record — immediate</text>
+  <rect x="16" y="76" width="300" height="30" rx="5" fill="var(--accent,#0d9488)" opacity="0.38"/>
+  <text x="326" y="96" font-size="11" fill="currentColor" opacity="0.9">regional replicas — minutes, if replication is healthy</text>
+  <rect x="16" y="116" width="480" height="30" rx="5" fill="var(--accent,#0d9488)" opacity="0.26"/>
+  <text x="506" y="136" font-size="11" fill="currentColor" opacity="0.9">edge caches — on expiry or purge</text>
+  <rect x="16" y="156" width="700" height="30" rx="5" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <text x="16" y="204" font-size="11" fill="currentColor" opacity="0.9">downstream consumers — on their own harvest schedule, which may be weekly</text>
+  <text x="16" y="224" font-size="11" font-weight="700" fill="currentColor">Stamp the served version into every response, so a caller can tell what they actually have</text>
+</svg>
+
+The mitigation is small and rarely implemented: return the version in the response itself — a header on tile and feature responses, a field in the catalogue record — so a consumer comparing two results can see which version each came from. Without it, a report that "the data is wrong" is unanswerable, because nobody can establish which version the complainant was served or when they were served it.
 
 ## Operational Troubleshooting
 

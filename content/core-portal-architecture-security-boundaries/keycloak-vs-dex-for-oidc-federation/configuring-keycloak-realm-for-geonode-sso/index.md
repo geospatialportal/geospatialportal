@@ -30,6 +30,7 @@ The sequence below is the authorization-code flow you are about to configure: th
 <svg viewBox="0 0 900 430" role="img" aria-label="Authorization-code flow sequence between the browser, GeoNode as relying party, and Keycloak as OIDC provider, showing redirect to authorize, login, code callback, back-channel token exchange, and session establishment" xmlns="http://www.w3.org/2000/svg" style="max-width:900px;width:100%;height:auto;font-family:inherit">
   <title>Authorization-code flow from the browser through GeoNode to Keycloak and back</title>
   <desc>Three vertical lifelines: the user's browser on the left, GeoNode as the OIDC relying party in the middle, and Keycloak as the OIDC provider on the right. The browser requests a protected portal page. GeoNode redirects the browser to the Keycloak authorize endpoint. Keycloak presents the login form and the user authenticates. Keycloak redirects the browser back to the GeoNode callback with an authorization code. GeoNode exchanges that code at the Keycloak token endpoint over a back channel, receiving an ID token and access token. GeoNode validates the token signature against the JWKS, provisions or matches the Django user, and establishes a session, returning the portal page to the browser.</desc>
+  <rect x="0" y="0" width="900" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-kcseq-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-kcseq-b" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -217,6 +218,38 @@ urlpatterns = [
 
 Restart with your process manager (`systemctl restart geonode` or a rolling pod restart) and the "Sign in" button now redirects to Keycloak. For the multi-tenant permission model these authenticated sessions plug into, align the realm's groups with [Implementing RBAC for Multi-Tenant GIS Portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/).
 
+## The four values that must agree, and where they disagree
+
+Almost every failed SSO integration reduces to a mismatch between four strings that are configured in two places by two different people. The realm knows a client id, a redirect URI, an issuer, and a signing key; the portal knows what it believes those are. When they agree the flow is invisible; when one disagrees the error surfaces far from its cause, usually as a generic authentication failure in the portal log with the real reason recorded only on the provider side.
+
+<svg viewBox="0 0 800 236" role="img" aria-label="Four values that must match between the identity realm and the portal: client id, redirect URI, issuer, and signing key. For each, the diagram gives what the realm holds, what the portal holds, and the symptom seen when the two disagree." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>The four values that must agree between realm and portal</title>
+  <desc>A four-row table pairing each shared value with the symptom of a mismatch, so an error message can be traced back to the setting that produced it.</desc>
+  <rect x="0" y="0" width="800" height="236" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SHARED VALUE</text>
+  <text x="250" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SET IN THE REALM AS</text>
+  <text x="510" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SYMPTOM WHEN IT DISAGREES</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="44" rx="6" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="70" font-size="11.5" font-weight="700" fill="currentColor">client id</text>
+  <text x="250" y="70" font-size="11" fill="currentColor" opacity="0.85">the client's name in the realm</text>
+  <text x="510" y="70" font-size="11" fill="currentColor" opacity="0.85">provider rejects at the authorize step, before login</text>
+  <rect x="16" y="92" width="768" height="44" rx="6" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="120" font-size="11.5" font-weight="700" fill="currentColor">redirect URI</text>
+  <text x="250" y="120" font-size="11" fill="currentColor" opacity="0.85">an exact-match valid redirect entry</text>
+  <text x="510" y="120" font-size="11" fill="currentColor" opacity="0.85">login succeeds, then the callback is refused</text>
+  <rect x="16" y="142" width="768" height="44" rx="6" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="170" font-size="11.5" font-weight="700" fill="currentColor">issuer</text>
+  <text x="250" y="170" font-size="11" fill="currentColor" opacity="0.85">the realm URL in the discovery document</text>
+  <text x="510" y="170" font-size="11" fill="currentColor" opacity="0.85">token validates for the portal but not the gateway</text>
+  <rect x="16" y="192" width="768" height="40" rx="6" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="218" font-size="11.5" font-weight="700" fill="currentColor">signing key</text>
+  <text x="250" y="218" font-size="11" fill="currentColor" opacity="0.85">published at the JWKS endpoint</text>
+  <text x="510" y="218" font-size="11" fill="currentColor" opacity="0.85">works until a key rotates, then all fails</text>
+</svg>
+
+The issuer row is the one that catches teams who put a gateway in front of the portal. If the portal reaches the provider on an internal service name and the browser reaches it on a public hostname, the token is issued with one issuer and validated against another, and the failure appears only for the component using the other name. Standardise on the externally-resolvable issuer everywhere, including inside the cluster, even when that means a hairpin through the ingress — the alternative is a token whose validity depends on who is asking.
+
 ## Verification
 
 Confirm the provider metadata, the token exchange, and an end-to-end login before declaring SSO live.
@@ -244,6 +277,36 @@ curl -fsS -I https://portal.agency.gov/oidc/authenticate/ | grep -i location
 ```
 
 A non-null `access_token` in step 2 and a `location` header pointing at the realm's authorize endpoint in step 4 confirm the client, secret, and redirect wiring are correct end to end. Disable the temporary direct-access grant after this check.
+
+## What breaks when a signing key rotates
+
+The last row of that table deserves its own treatment, because it is the failure that happens months after a successful integration and takes the whole portal down at once rather than degrading. Keys rotate — on a schedule, after an upgrade, or during an incident response — and every relying party that cached the old key rejects every token signed with the new one. There is no partial failure and no gradual signal: authentication works, and then no session works.
+
+The protocol already contains the fix. Tokens carry a key id in their header, the JWKS endpoint publishes the current set, and a relying party that looks up the key by id and refetches on an unknown one survives rotation without configuration. What breaks is the shortcut of pinning a single public key in configuration, which is common because it removes a network dependency from the login path and is invisible until the day it isn't.
+
+<svg viewBox="0 0 790 222" role="img" aria-label="Two behaviours during a signing-key rotation. A relying party that pins one public key rejects every token after the new key is introduced. A relying party that resolves the key id against the JWKS endpoint, with both keys published during an overlap window, continues to validate tokens signed with either key." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Surviving a signing-key rotation</title>
+  <desc>A timeline with an overlap window during which both the old and new signing keys are published; below it, a pinned-key relying party fails at the switch while a JWKS-resolving relying party continues without interruption.</desc>
+  <rect x="0" y="0" width="790" height="222" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Provider: publish both keys through an overlap window</text>
+  <rect x="16" y="34" width="340" height="26" rx="5" fill="var(--accent,#0d9488)" opacity="0.3"/>
+  <text x="186" y="52" text-anchor="middle" font-size="10.5" fill="currentColor">key A signs</text>
+  <rect x="356" y="34" width="140" height="26" rx="5" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <text x="426" y="52" text-anchor="middle" font-size="10.5" fill="currentColor">both published</text>
+  <rect x="496" y="34" width="278" height="26" rx="5" fill="var(--accent,#0d9488)" opacity="0.3"/>
+  <text x="635" y="52" text-anchor="middle" font-size="10.5" fill="currentColor">key B signs</text>
+  <text x="16" y="96" font-size="12" font-weight="700" fill="currentColor">Relying party with a pinned key</text>
+  <rect x="16" y="106" width="480" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"/>
+  <text x="256" y="124" text-anchor="middle" font-size="10.5" fill="currentColor">validates</text>
+  <rect x="496" y="106" width="278" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="5 4" opacity="0.7"/>
+  <text x="635" y="124" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor">every token rejected</text>
+  <text x="16" y="168" font-size="12" font-weight="700" fill="currentColor">Relying party resolving the key id against JWKS</text>
+  <rect x="16" y="178" width="758" height="26" rx="5" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="178" width="758" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"/>
+  <text x="395" y="196" text-anchor="middle" font-size="10.5" fill="currentColor">validates throughout — refetches the key set when it meets an unfamiliar key id</text>
+</svg>
+
+Make the overlap window part of the rotation procedure rather than an implicit property of the provider's defaults, and cache the key set with a short TTL and a negative-lookup backoff so an unfamiliar key id triggers exactly one refetch rather than one per request during an incident. Then rehearse it: rotate a key in staging on a normal working afternoon and confirm that sessions continue. That rehearsal is quick, and it is the only way to find out whether every relying party in the estate — the portal, the gateway, and any service that validates tokens itself — actually does the lookup it claims to.
 
 ## Troubleshooting matrix
 

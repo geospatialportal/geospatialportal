@@ -100,6 +100,7 @@ The diagram below shows how OGC workloads are segmented into dedicated transacti
 <svg viewBox="0 0 760 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OGC workloads routed into three isolated PgBouncer transaction-mode pools that all front one PostGIS instance: WMS tile reads and WFS feature streams enter the read pool sized at 40 backends, WFS-T feature edits enter the write pool sized at 10, and topology operations such as ST_MakeValid and ST_SnapToGrid enter the topology pool sized at 6 with an elevated query timeout; segmenting by service bounds contention so a write storm cannot starve read-only tile traffic" style="width:100%;max-width:760px;display:block;margin:1.5rem auto">
   <title>OGC Service Pools Isolated in PgBouncer Transaction Mode</title>
   <desc>Four OGC workload sources on the left fan into three dedicated PgBouncer pools. WMS tile reads and WFS feature streams both route to the Read pool (pool_size 40); WFS-T feature edits route to the Write pool (pool_size 10); topology operations such as ST_MakeValid and ST_SnapToGrid route to the Topology pool (pool_size 6, elevated query_timeout). All three pools multiplex onto a single PostgreSQL/PostGIS instance. Because each service has its own bounded pool, a WFS-T write storm cannot consume the backends that read-only tile traffic depends on.</desc>
+  <rect x="0" y="0" width="760" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="pgpool-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -180,6 +181,35 @@ sudo systemctl reload pgbouncer
 psql -h 127.0.0.1 -p 6432 -U pgbouncer_auth pgbouncer -c "SHOW DATABASES;"
 ```
 
+## Why the ceiling is lower than the hardware suggests
+
+The instinct when tuning `max_connections` is to reason from memory: total RAM divided by per-connection cost gives a number in the low thousands, so a few hundred connections looks conservative. That arithmetic is wrong for a spatial workload in two ways, and both push the safe ceiling downward.
+
+The first is that a PostgreSQL backend is a process, and the cost that matters under load is not its resident memory but the contention it creates. Every additional active backend competes for the same buffer-pool locks and the same CPU run queue, so beyond the point where active backends exceed the core count, adding connections reduces total throughput while increasing every individual query's latency. The database does not refuse the work; it accepts all of it and completes all of it more slowly, which is why the symptom is a portal that gets uniformly sluggish rather than one that returns errors.
+
+The second is `work_mem`. It is allocated per sort or hash node, not per connection, and spatial queries are unusually rich in such nodes — a WFS query with a spatial join, a sort by distance, and a deduplication step can hold several allocations at once. A `work_mem` sized for comfort multiplied by an optimistic connection count is how a database with plenty of RAM meets the out-of-memory killer.
+
+<svg viewBox="0 0 800 268" role="img" aria-label="Throughput against the number of active backends. Throughput rises with concurrency up to roughly the core count, plateaus briefly, then declines as lock and scheduler contention dominate, while latency rises continuously. The safe operating point is on the plateau, well below the point where connections are refused." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Throughput and latency against active backend count</title>
+  <desc>A curve rising to a plateau then falling, marked with the useful operating region below the plateau and the region beyond it where adding connections reduces throughput and increases latency.</desc>
+  <rect x="0" y="0" width="800" height="268" fill="var(--surface,#fff)"/>
+  <line x1="70" y1="216" x2="770" y2="216" stroke="currentColor" stroke-width="1.4" opacity="0.5"/>
+  <line x1="70" y1="30" x2="70" y2="216" stroke="currentColor" stroke-width="1.4" opacity="0.5"/>
+  <text x="420" y="252" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.85">active backends &#8594;</text>
+  <text x="20" y="120" font-size="11.5" fill="currentColor" opacity="0.85">rate</text>
+  <path d="M70,206 C150,150 210,84 300,74 C380,66 430,80 500,110 C580,144 660,176 762,196" fill="none" stroke="var(--accent,#0d9488)" stroke-width="2.6"/>
+  <path d="M70,200 C170,192 260,180 340,164 C430,146 540,110 762,44" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="6 4" opacity="0.6"/>
+  <rect x="230" y="30" width="150" height="186" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="305" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">operating band</text>
+  <text x="305" y="64" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">near the core count</text>
+  <text x="530" y="60" font-size="11.5" font-weight="600" fill="currentColor">throughput falls</text>
+  <text x="530" y="78" font-size="11" fill="currentColor" opacity="0.82">contention, not capacity</text>
+  <text x="600" y="150" font-size="11" fill="currentColor" opacity="0.82">latency (dashed) keeps rising</text>
+  <text x="86" y="196" font-size="11" fill="currentColor" opacity="0.82">idle capacity</text>
+</svg>
+
+The practical conclusion is that the pooler, not the database, should hold the connection count the application wants, and the database should be given a ceiling it can serve well. Size `max_connections` from the plateau — roughly the core count for CPU-bound spatial work, with headroom for maintenance and monitoring sessions — and let the pooler queue everything above it. A request waiting two milliseconds for a pooled connection is invisible; the same request executing against an over-subscribed database is slow for everyone, including the requests that were already running.
+
 ## Verification
 
 Confirm the pooler is interposed and the backend ceiling is respected:
@@ -207,6 +237,46 @@ WHERE datname = 'gisdb'
 GROUP BY state
 ORDER BY 2 DESC;
 ```
+
+## Reading pool saturation before users do
+
+Pool exhaustion has a distinctive early signature that is easy to alert on and easy to miss if only database metrics are graphed. The database itself looks healthy — its active backend count is capped by design and its query times are unremarkable — while the queue in front of it grows. The signal lives in the pooler, not the database, and it is the wait time for a connection rather than the number of connections in use.
+
+<svg viewBox="0 0 790 238" role="img" aria-label="Three metrics to watch on a connection pooler and what each one means. Client connections waiting is the earliest signal that demand exceeds the pool. Average wait time turns that into user-visible latency. Pool utilisation alone is misleading because a fully utilised pool with no waiters is healthy. Together they distinguish a busy pool from a saturated one." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Distinguishing a busy pool from a saturated one</title>
+  <desc>Three metric cards — waiting clients, average wait time, and utilisation — each with what it means alone and what it means combined with the others.</desc>
+  <rect x="0" y="0" width="790" height="238" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="248" height="196" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="24" width="248" height="196" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="138" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">clients waiting</text>
+  <text x="138" y="74" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the earliest honest signal</text>
+  <line x1="34" y1="88" x2="242" y2="88" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="138" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">zero: pool is adequate</text>
+  <text x="138" y="134" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">sustained non-zero: demand</text>
+  <text x="138" y="150" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">exceeds what you allow through</text>
+  <text x="138" y="180" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">alert on this first — it moves</text>
+  <text x="138" y="196" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">before any query slows down</text>
+  <rect x="276" y="24" width="248" height="196" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="400" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">average wait</text>
+  <text x="400" y="74" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the user-visible translation</text>
+  <line x1="296" y1="88" x2="504" y2="88" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="400" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">single-digit milliseconds:</text>
+  <text x="400" y="128" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">queueing is doing its job</text>
+  <text x="400" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">hundreds of milliseconds: the</text>
+  <text x="400" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">pool has become the bottleneck</text>
+  <text x="400" y="196" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">compare against tile p99</text>
+  <rect x="538" y="24" width="248" height="196" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="662" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">utilisation alone</text>
+  <text x="662" y="74" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the misleading one</text>
+  <line x1="558" y1="88" x2="766" y2="88" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="662" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">100% with no waiters is a</text>
+  <text x="662" y="128" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">correctly sized pool at work</text>
+  <text x="662" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">60% with waiters means one</text>
+  <text x="662" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">service's sub-pool is exhausted</text>
+  <text x="662" y="196" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">graph it per pool, never in total</text>
+</svg>
+
+The third card is why the segmented pools configured earlier are worth the extra moving parts: an aggregate utilisation figure across all services hides a saturated write pool behind a quiet read pool, and the alert that should have fired never does. Graph waiting clients per pool, alert on a sustained non-zero value, and keep the pooler's own metrics in the same dashboard as the tile and feature latencies they explain.
 
 ## Troubleshooting matrix
 

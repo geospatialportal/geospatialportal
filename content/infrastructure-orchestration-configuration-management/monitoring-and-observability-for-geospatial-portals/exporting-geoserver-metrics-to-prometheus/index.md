@@ -27,6 +27,7 @@ The topology below shows the agent living inside the GeoServer JVM, translating 
 <svg viewBox="0 0 900 300" role="img" aria-label="Scrape topology for GeoServer metrics: the JMX exporter agent runs inside the GeoServer JVM reading MBeans, exposes a metrics endpoint on port 9404, Prometheus scrapes it on an interval, and Grafana queries Prometheus to render panels" xmlns="http://www.w3.org/2000/svg" style="max-width:900px;width:100%;height:auto;font-family:inherit">
   <title>GeoServer JVM to JMX exporter to Prometheus to Grafana scrape path</title>
   <desc>Inside the GeoServer JVM, the servlet container and OGC dispatcher publish MBeans covering heap, garbage collection, threads, and request counts. The jmx_prometheus_javaagent runs in-process, reads those MBeans through the whitelist, and serves them as Prometheus text on port 9404. Prometheus scrapes that endpoint every fifteen seconds and stores the series, and Grafana queries Prometheus to draw the JVM and request panels.</desc>
+  <rect x="0" y="0" width="900" height="300" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-gsx-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-gsx-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -195,6 +196,46 @@ With the series flowing, add a panel that reads GeoServer heap headroom and a co
 
 Pair it with a latency panel using `histogram_quantile(0.99, sum by (le) (rate(geoserver_tomcat_requestprocessingtime_bucket[5m])))` so heap pressure and slow renders sit side by side on the GeoServer board described in the parent guide.
 
+## What the JVM tells you that the request metrics do not
+
+Request-level metrics answer whether the renderer is slow; JVM metrics answer why, and for a Java OGC engine the answer is usually one of three things. Heap pressure shows up as rising garbage-collection time that steals wall-clock from every request simultaneously, so latency degrades uniformly rather than for a particular layer. Thread-pool exhaustion shows up as requests queueing before they are ever executed, so the engine's own timing looks healthy while the client waits. Connection-pool exhaustion at the data source shows up as requests blocked in the pool, which is invisible in both of the previous views.
+
+<svg viewBox="0 0 800 240" role="img" aria-label="Three internal saturation modes of a Java OGC engine and how each appears externally. Heap pressure raises garbage collection time and degrades all layers together. Thread pool exhaustion queues requests before execution so internal timers look healthy while clients wait. Data source pool exhaustion blocks requests inside the pool, appearing as slow queries that the database does not report." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Three internal saturation modes and their external signature</title>
+  <desc>Three cards: heap, threads, and data source pool, each with the metric that moves, the external symptom, and the metric that would mislead you.</desc>
+  <rect x="0" y="0" width="800" height="240" fill="var(--surface,#fff)"/>
+  <rect x="14" y="22" width="250" height="202" rx="9" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="14" y="22" width="250" height="202" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="139" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Heap pressure</text>
+  <text x="32" y="78" font-size="11" font-weight="700" fill="currentColor">watch</text>
+  <text x="32" y="96" font-size="11" fill="currentColor" opacity="0.85">GC pause time per minute</text>
+  <text x="32" y="112" font-size="11" fill="currentColor" opacity="0.85">old-gen occupancy after GC</text>
+  <text x="32" y="142" font-size="11" font-weight="700" fill="currentColor">looks like</text>
+  <text x="32" y="160" font-size="11" fill="currentColor" opacity="0.85">every layer slows together,</text>
+  <text x="32" y="176" font-size="11" fill="currentColor" opacity="0.85">in steps, not smoothly</text>
+  <text x="32" y="204" font-size="11" fill="currentColor" opacity="0.85">misleads: CPU looks busy</text>
+  <rect x="276" y="22" width="250" height="202" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="401" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Thread pool</text>
+  <text x="294" y="78" font-size="11" font-weight="700" fill="currentColor">watch</text>
+  <text x="294" y="96" font-size="11" fill="currentColor" opacity="0.85">busy vs max threads</text>
+  <text x="294" y="112" font-size="11" fill="currentColor" opacity="0.85">accept queue length</text>
+  <text x="294" y="142" font-size="11" font-weight="700" fill="currentColor">looks like</text>
+  <text x="294" y="160" font-size="11" fill="currentColor" opacity="0.85">clients time out while the</text>
+  <text x="294" y="176" font-size="11" fill="currentColor" opacity="0.85">engine reports fast requests</text>
+  <text x="294" y="204" font-size="11" fill="currentColor" opacity="0.85">misleads: internal p99 is fine</text>
+  <rect x="538" y="22" width="248" height="202" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="662" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Data source pool</text>
+  <text x="556" y="78" font-size="11" font-weight="700" fill="currentColor">watch</text>
+  <text x="556" y="96" font-size="11" fill="currentColor" opacity="0.85">connections in use vs max</text>
+  <text x="556" y="112" font-size="11" fill="currentColor" opacity="0.85">time spent waiting for one</text>
+  <text x="556" y="142" font-size="11" font-weight="700" fill="currentColor">looks like</text>
+  <text x="556" y="160" font-size="11" fill="currentColor" opacity="0.85">slow &#8220;queries&#8221; the database</text>
+  <text x="556" y="176" font-size="11" fill="currentColor" opacity="0.85">has no record of running</text>
+  <text x="556" y="204" font-size="11" fill="currentColor" opacity="0.85">misleads: database looks idle</text>
+</svg>
+
+Scrape all three from the same endpoint and put them on one row of the dashboard, in that order, because that is the order in which they should be ruled out. The third card is the one that sends teams to the wrong team: the database is genuinely idle, its slow-query log is genuinely empty, and the requests are genuinely waiting — inside the engine, for a connection that the pool has not got.
+
 ## Verification
 
 Confirm each hop before trusting the dashboard.
@@ -219,6 +260,54 @@ curl -s 'http://prometheus.geoportal:9090/api/v1/query?query=jvm_threads_current
 ```
 
 A non-zero heap gauge and an `up` value of `1` confirm the agent is attached and Prometheus is scraping. If `geoserver_tomcat_` series are missing while JVM series appear, the whitelist or the rule pattern is the culprit, not the scrape.
+
+## Scrape interval, histograms, and what they cost
+
+Two configuration choices decide whether these metrics are useful or merely present. The first is scrape interval. A fifteen-second scrape cannot describe a ten-second incident, and tile incidents are often that short — a seeding burst, a garbage-collection pause, a failover. But halving the interval doubles the storage and the load of every series, and for a JVM exporter with hundreds of series per instance that is not free. The workable compromise is a short interval for the small set of series that describe user experience and a longer one for everything else, achieved with separate scrape jobs rather than a single global setting.
+
+The second is histogram bucket layout. A latency histogram is only as informative as its bucket boundaries, and the defaults shipped by most exporters are tuned for web applications: buckets clustered under a second, with the highest boundary somewhere around ten. Tile rendering has a different distribution — most responses land in tens of milliseconds when cached, and uncached deep-zoom renders can take several seconds — so default buckets put nearly every observation in one or two of them and the resulting quantiles are noise dressed as precision.
+
+<svg viewBox="0 0 790 214" role="img" aria-label="Two histogram bucket layouts against the same tile latency distribution. Default web-application buckets place almost all observations in a single bucket, making quantiles imprecise. Buckets chosen for tile traffic, spread from a few milliseconds to several seconds, place observations across many buckets and produce usable quantiles." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Bucket boundaries decide whether a quantile means anything</title>
+  <desc>Two rows of bucket boundaries under the same distribution: default buckets crowd the observations into one bucket, tile-tuned buckets spread them across several.</desc>
+  <rect x="0" y="0" width="790" height="214" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Default buckets — almost everything lands in one</text>
+  <g opacity="0.9">
+    <rect x="20" y="36" width="150" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.55"/>
+    <rect x="174" y="36" width="120" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.14"/>
+    <rect x="298" y="36" width="120" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.1"/>
+    <rect x="422" y="36" width="120" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.08"/>
+    <rect x="546" y="36" width="222" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.06"/>
+  </g>
+  <text x="95" y="58" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor">&lt; 0.1s: 94%</text>
+  <text x="234" y="58" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">0.25s</text>
+  <text x="358" y="58" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">0.5s</text>
+  <text x="482" y="58" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">1s</text>
+  <text x="657" y="58" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">10s</text>
+  <text x="20" y="90" font-size="11" fill="currentColor" opacity="0.82">p95 can only be reported as &#8220;somewhere under 0.1s&#8221; — the interesting tail is unresolved</text>
+  <text x="16" y="128" font-size="12" font-weight="700" fill="currentColor">Buckets chosen for tile traffic — the tail is visible</text>
+  <g opacity="0.9">
+    <rect x="20" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.5"/>
+    <rect x="112" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.42"/>
+    <rect x="204" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.34"/>
+    <rect x="296" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.26"/>
+    <rect x="388" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.2"/>
+    <rect x="480" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.15"/>
+    <rect x="572" y="140" width="88" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.1"/>
+    <rect x="664" y="140" width="104" height="34" rx="4" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  </g>
+  <text x="64" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">5ms</text>
+  <text x="156" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">15ms</text>
+  <text x="248" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">40ms</text>
+  <text x="340" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">100ms</text>
+  <text x="432" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">300ms</text>
+  <text x="524" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">800ms</text>
+  <text x="616" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">2s</text>
+  <text x="716" y="162" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.85">5s+</text>
+  <text x="20" y="194" font-size="11" fill="currentColor" opacity="0.82">cached hits and uncached renders separate cleanly, so a rising p95 names which population moved</text>
+</svg>
+
+Pick boundaries from a day of observed latencies rather than from a template, and revisit them after any change that shifts the distribution — a new cache tier, a projection change, a hardware move. Bucket boundaries are part of the measurement, and changing them resets history, so make the choice once, deliberately, and record why.
 
 ## Troubleshooting matrix
 

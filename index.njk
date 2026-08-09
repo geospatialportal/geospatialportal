@@ -28,11 +28,15 @@ tags: page
         OGC stack online — GIS administrators, open-source maintainers, platform engineers, and
         government technology teams.</p>
       <p>Every guide is written for the realities of scale: zero-trust security boundaries,
-        reproducible infrastructure-as-code, automated metadata pipelines, and CI/CD deployment
-        patterns that survive traffic spikes and regional outages. The material is organised into
-        three areas, each drilling from architectural overview down to copy-ready configuration.</p>
-      <p>Start with a section below, or jump straight to a deep-dive. Code blocks are validated and
-        copy-ready, navigation is cross-linked, and the whole site works offline once installed.</p>
+        per-tenant rate limits and quotas, secrets that can actually be rotated, backup and
+        disaster recovery that has been rehearsed, capacity planning for tile and feature
+        workloads, and metadata pipelines whose quality is measured rather than assumed. The
+        material is organised into three areas, each drilling from architectural overview down to
+        copy-ready configuration.</p>
+      <p>Start with a section below, jump to something recently published, or go straight to a
+        deep-dive. Code blocks are validated and copy-ready, every page carries hand-drawn diagrams
+        that follow the light or dark theme you choose, and the whole site works offline once
+        installed.</p>
     </div>
   </div>
 </section>
@@ -47,6 +51,25 @@ tags: page
     {%- for page in nav.featured -%}
     <article class="featured-card {{ sectionAccent(page.sectionSlug) }}">
       <span class="featured-eyebrow">{{ sectionIcon(page.sectionSlug, "featured-eyebrow-icon") }}{{ page.sectionTitle }}</span>
+      <h3 class="featured-card-title"><a href="{{ site.url }}{{ page.url }}">{{ page.navTitle }}</a></h3>
+      {%- if page.description -%}<p class="featured-card-desc">{{ page.description }}</p>{%- endif -%}
+      <a class="featured-card-more" href="{{ site.url }}{{ page.url }}">Read the guide {{ icon("arrow-right", "more-arrow") }}</a>
+    </article>
+    {%- endfor -%}
+  </div>
+</section>
+{%- endif -%}
+
+{%- if nav.recent.length -%}
+<section class="featured container-wide">
+  <div class="featured-head">
+    <h2 class="section-overview-heading">Recently published</h2>
+    <p class="featured-lead">The newest topics and guides across the three areas.</p>
+  </div>
+  <div class="featured-grid">
+    {%- for page in nav.recent -%}
+    <article class="featured-card {{ sectionAccent(page.sectionSlug) }}">
+      <span class="featured-eyebrow">{{ sectionIcon(page.sectionSlug, "featured-eyebrow-icon") }}{{ page.published }}</span>
       <h3 class="featured-card-title"><a href="{{ site.url }}{{ page.url }}">{{ page.navTitle }}</a></h3>
       {%- if page.description -%}<p class="featured-card-desc">{{ page.description }}</p>{%- endif -%}
       <a class="featured-card-more" href="{{ site.url }}{{ page.url }}">Read the guide {{ icon("arrow-right", "more-arrow") }}</a>

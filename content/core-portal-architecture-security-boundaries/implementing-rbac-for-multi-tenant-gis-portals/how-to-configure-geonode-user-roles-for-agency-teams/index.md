@@ -110,6 +110,7 @@ The mechanism below traces how an agency role becomes an enforced permission —
 <svg viewBox="0 0 960 350" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="How an agency role becomes an enforced permission: the four roles AgencyAdmin, DataSteward, Analyst and Viewer each map into Django and django-guardian object-level permissions, which a Celery sync task writes into GeoServer ACLs; a timed-out or lost task is redelivered and logged to celery_worker.log" style="width:100%;max-width:960px;display:block;margin:1.5rem auto">
   <title>From Agency Role to Enforced GeoServer Permission</title>
   <desc>Four agency roles form a taxonomy: AgencyAdmin holds view, change and delete; DataSteward holds change and download; Analyst holds view and download; Viewer holds view only. All four map into Django and django-guardian object-level permissions on resourcebase objects. A Celery sync task propagates those permissions into GeoServer ACLs. When that task times out or is lost it is redelivered with acks-late semantics and recorded in celery_worker.log, so access granted in Django is eventually enforced in GeoServer.</desc>
+  <rect x="0" y="0" width="960" height="350" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="rbac-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -167,6 +168,35 @@ The mechanism below traces how an agency role becomes an enforced permission —
   <text x="680" y="305" text-anchor="middle" font-size="11" font-weight="700" fill="currentColor" opacity="0.85">celery_worker.log</text>
 </svg>
 
+## Choosing the boundary an agency actually needs
+
+Before creating a single group, decide which of three separations the agency is asking for, because they cost very different amounts and are routinely confused in requirements documents. "Team A must not see Team B's drafts" is a visibility rule inside one tenant and is satisfied entirely by group-scoped publishing. "Team A must not be able to change Team B's published layers" is an authority rule and needs distinct roles with different verbs. "Team A's data must never be readable by Team B even if the portal is misconfigured" is an isolation rule, and it cannot be met by roles at all — it needs the data-layer enforcement described in the parent [implementing RBAC for multi-tenant GIS portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/) guide.
+
+<svg viewBox="0 0 800 244" role="img" aria-label="Three levels of separation between agency teams. Visibility separation is enforced by group-scoped publishing in the portal application. Authority separation is enforced by distinct roles carrying different verbs. Isolation is enforced below the application by row-level security in the database, and is the only level that survives an application misconfiguration." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Visibility, authority and isolation — three different asks, three different mechanisms</title>
+  <desc>Three stacked bands from the lightest requirement to the strongest, each naming the request in plain words, the mechanism that satisfies it, and what still fails if only that level is in place.</desc>
+  <rect x="0" y="0" width="800" height="244" fill="var(--surface,#fff)"/>
+  <rect x="16" y="26" width="768" height="62" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.45"/>
+  <text x="30" y="50" font-size="12" font-weight="700" fill="currentColor">Visibility</text>
+  <text x="30" y="70" font-size="11" fill="currentColor" opacity="0.82">&#8220;Team B should not see our drafts&#8221;</text>
+  <text x="300" y="50" font-size="11.5" fill="currentColor" opacity="0.9">group-scoped publishing in the portal</text>
+  <text x="300" y="70" font-size="11" fill="currentColor" opacity="0.78">still fails if: a direct OGC request bypasses the portal UI</text>
+  <rect x="16" y="96" width="768" height="62" rx="8" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <rect x="16" y="96" width="768" height="62" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="30" y="120" font-size="12" font-weight="700" fill="currentColor">Authority</text>
+  <text x="30" y="140" font-size="11" fill="currentColor" opacity="0.82">&#8220;Team B must not edit our layers&#8221;</text>
+  <text x="300" y="120" font-size="11.5" fill="currentColor" opacity="0.9">distinct roles with different verbs, synced to the OGC engine</text>
+  <text x="300" y="140" font-size="11" fill="currentColor" opacity="0.78">still fails if: the ACL sync task silently stops running</text>
+  <rect x="16" y="166" width="768" height="62" rx="8" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="166" width="768" height="62" rx="8" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="30" y="190" font-size="12" font-weight="700" fill="currentColor">Isolation</text>
+  <text x="30" y="210" font-size="11" fill="currentColor" opacity="0.82">&#8220;Team B must never read our rows&#8221;</text>
+  <text x="300" y="190" font-size="11.5" fill="currentColor" opacity="0.9">row-level security in the database, below every application path</text>
+  <text x="300" y="210" font-size="11" fill="currentColor" opacity="0.78">survives: a misconfigured role, a bypassed UI, a stale ACL</text>
+</svg>
+
+Most agency requests stop at the middle band, and building for the third when nobody asked for it produces a portal where every incident begins with a database session variable nobody remembers setting. Ask which band applies per dataset rather than per portal, write the answer down next to the group definition, and revisit it only when a new data-sharing agreement changes the requirement.
+
 ## Verification
 
 Confirm each layer of the stack agrees on the permissions you assigned before handing the portal back to the agency.
@@ -189,6 +219,50 @@ grep "RuleAdminService" geoserver.log | tail -n 20
 ```
 
 You can also cross-check the live matrix in GeoNode's admin at `/en/admin/guardian/`, where the `guardian_groupobjectpermission` rows should match what step 3 assigned.
+
+## Keeping role changes auditable
+
+Roles drift. A steward leaves, an analyst is granted a temporary elevation for a migration and keeps it for two years, a group is created for a project that ended. None of this shows up as an error, and by the time an audit asks who could publish to a restricted workspace last March, the only honest answer available from a live system is who can publish today. The fix is to treat every membership change as an event worth recording at the moment it happens.
+
+GeoNode's Django layer gives you the hooks for this directly: the group-membership and permission models emit signals, and a small receiver that writes an append-only record — actor, subject, group, verb, timestamp, and the request id — costs almost nothing and answers the audit question exactly. Record the intended expiry alongside temporary grants, because an elevation with no end date is the one that becomes permanent.
+
+<svg viewBox="0 0 790 226" role="img" aria-label="An audit trail for role changes. A permission or membership change in the portal emits a signal, which a receiver writes as an append-only record carrying actor, subject, group, verb, timestamp and request id. A nightly reconciliation compares those records against live portal groups and the OGC engine's access control lists, and any difference is reported as drift." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>From a membership change to an answerable audit question</title>
+  <desc>A left-to-right flow: change event, signal receiver, append-only record store, and a nightly reconciliation that compares the record store against both live portal groups and OGC access control lists, emitting drift.</desc>
+  <defs><marker id="aud-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="790" height="226" fill="var(--surface,#fff)"/>
+  <rect x="14" y="42" width="150" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="89" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Change made</text>
+  <text x="89" y="90" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">admin UI or management</text>
+  <text x="89" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">command</text>
+  <line x1="166" y1="77" x2="192" y2="77" stroke="currentColor" stroke-width="1.7" marker-end="url(#aud-a)" opacity="0.6"/>
+  <rect x="196" y="42" width="150" height="70" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="196" y="42" width="150" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="271" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Signal receiver</text>
+  <text x="271" y="90" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">m2m_changed on group</text>
+  <text x="271" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">membership</text>
+  <line x1="348" y1="77" x2="374" y2="77" stroke="currentColor" stroke-width="1.7" marker-end="url(#aud-a)" opacity="0.6"/>
+  <rect x="378" y="30" width="176" height="94" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="466" y="54" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Append-only record</text>
+  <text x="466" y="74" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">actor · subject · group</text>
+  <text x="466" y="90" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">verb · timestamp · request id</text>
+  <text x="466" y="110" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">expiry, for temporary grants</text>
+  <line x1="556" y1="77" x2="582" y2="77" stroke="currentColor" stroke-width="1.7" marker-end="url(#aud-a)" opacity="0.6"/>
+  <rect x="586" y="42" width="190" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="681" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Nightly reconcile</text>
+  <text x="681" y="90" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">records vs live groups</text>
+  <text x="681" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">records vs engine ACLs</text>
+  <path d="M681,116 L681,152" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#aud-a)" opacity="0.55"/>
+  <rect x="522" y="156" width="254" height="52" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="522" y="156" width="254" height="52" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="649" y="178" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">drift report</text>
+  <text x="649" y="196" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">a grant with no record, or a record with no grant</text>
+  <text x="16" y="180" font-size="11.5" font-weight="600" fill="currentColor">Two questions this answers</text>
+  <text x="16" y="200" font-size="11" fill="currentColor" opacity="0.85">1. Who could publish to this workspace on a given date?</text>
+  <text x="16" y="218" font-size="11" fill="currentColor" opacity="0.85">2. Which live permissions were never requested by anyone?</text>
+</svg>
+
+The reconciliation step is what makes the trail worth keeping. Comparing the recorded intent against both the portal's live groups and the ACLs pushed into the OGC engine catches the two silent failures this design is exposed to: a permission granted directly in the engine, out of band from the portal, and a sync task that failed so the engine never received a revocation. Either one is invisible in the portal UI, and both are obvious in a nightly diff.
 
 ## Troubleshooting matrix
 

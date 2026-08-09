@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+
+# Build output
+_site/
+.cache/
+
+# Wrangler / Cloudflare
+.wrangler/
+
+# Generated icons (derived from assets/img/logo.svg via `npm run icons`)
+assets/icons/
+favicon.ico
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# Environment / local overrides
+.env
+.env.*
+*.local
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# IDE
+.idea/
+
+# QA lock file
+.qa-ledger.json.lock

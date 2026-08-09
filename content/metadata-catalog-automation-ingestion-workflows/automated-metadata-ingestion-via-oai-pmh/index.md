@@ -19,6 +19,7 @@ The production harvester architecture below persists resumption-token state so h
 <svg viewBox="0 0 780 360" role="img" aria-label="Production OAI-PMH ingestion pipeline: agency endpoints feed a harvester that externalizes resumption-token state to a durable job store, validates every record against XSD and Schematron, quarantines failures, and bulk-indexes passing records into the search catalog" xmlns="http://www.w3.org/2000/svg" style="max-width:780px;width:100%;height:auto;font-family:inherit">
   <title>Production OAI-PMH harvest pipeline from agency endpoints to search catalog</title>
   <desc>A horizontal data flow. Agency OAI-PMH endpoints feed a harvester that applies backoff and jitter. The harvester exchanges resumption tokens bidirectionally with a durable Redis or PostgreSQL job-state store so harvests survive restarts. Each record then passes through XSD and Schematron validation: records that fail are routed up to a quarantine dead-letter queue with structured error context, while records that pass flow right into a bulk index and are written to the search catalog.</desc>
+  <rect x="0" y="0" width="780" height="360" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-oai-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-oai-arrow-s" markerWidth="9" markerHeight="9" refX="2" refY="4" orient="auto"><path d="M8,0 L0,4 L8,8 z" fill="currentColor"/></marker>
@@ -212,6 +213,38 @@ jobs:
 
 On merge, a GitOps controller reconciles the desired manifest set into the running scheduler; an operator never `kubectl edit`s a harvest source by hand. Any divergence between Git and the live scheduler is treated as drift and either auto-reverted or alerted, the same self-healing reconciliation pattern applied across the platform's infrastructure tier. This is what makes a configuration change to a production harvester a reviewable, revertible event rather than a midnight SSH session.
 
+## Being a Good Client of Somebody Else's Server
+
+Harvesting is the one part of a portal that spends most of its effort inside infrastructure the team does not own and cannot see. That asymmetry deserves more attention than it usually gets, because the consequences of getting it wrong are social rather than technical: a source that is being harvested too aggressively does not return a helpful error, it blocks the client, and the remedy is an email exchange between organisations rather than a configuration change.
+
+<svg viewBox="0 0 790 244" role="img" aria-label="Four behaviours that keep a harvester welcome at an upstream source: identifying itself with a contact address, limiting concurrency and adding a delay between requests, honouring retry-after and backing off on errors, and preferring incremental harvests over full ones. Each is paired with the impression the opposite behaviour creates." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Four behaviours that keep a harvester welcome</title>
+  <desc>Four rows, each with a courteous behaviour, what it costs, and how the opposite behaviour appears from the source's side.</desc>
+  <rect x="0" y="0" width="790" height="244" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">DO</text>
+  <text x="300" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">COSTS YOU</text>
+  <text x="500" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">OTHERWISE THEY SEE</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="70" font-size="12" font-weight="700" fill="currentColor">identify yourself</text>
+  <text x="300" y="70" font-size="11" fill="currentColor" opacity="0.88">one header</text>
+  <text x="500" y="70" font-size="11" fill="currentColor" opacity="0.88">an anonymous scraper to be blocked</text>
+  <rect x="16" y="96" width="758" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">limit concurrency, add a delay</text>
+  <text x="300" y="124" font-size="11" fill="currentColor" opacity="0.88">a longer harvest</text>
+  <text x="500" y="124" font-size="11" fill="currentColor" opacity="0.88">a load spike from one address</text>
+  <rect x="16" y="150" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="178" font-size="12" font-weight="700" fill="currentColor">honour retry-after, back off</text>
+  <text x="300" y="178" font-size="11" fill="currentColor" opacity="0.88">a delayed run</text>
+  <text x="500" y="178" font-size="11" fill="currentColor" opacity="0.88">a client that ignores their limits</text>
+  <rect x="16" y="204" width="758" height="34" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="226" font-size="12" font-weight="700" fill="currentColor">prefer incremental to full</text>
+  <text x="300" y="226" font-size="11" fill="currentColor" opacity="0.88">more careful state</text>
+  <text x="500" y="226" font-size="11" fill="currentColor" opacity="0.88">a nightly full-catalogue download</text>
+</svg>
+
+The bottom row is where good intentions most often fail. A full harvest is easier to reason about, so it gets scheduled nightly during development and never revisited — and from the source's side, a small portal quietly re-downloading their entire catalogue every night is one of the more expensive things a client can do. Move to incremental as soon as the change-detection path works, and keep the full harvest as an occasional, announced reconciliation.
+
 ## Multi-Region Catalog Synchronization
 
 Portals serving multiple jurisdictions need geographic redundancy, and replicated catalogs introduce write-conflict risk that ingestion must account for. An active-passive topology with timestamp-based last-write-wins and a single authoritative writer per record is the pragmatic baseline: the harvester writes only to the primary region, and replication carries records to read replicas. Active-active configurations — where more than one region accepts catalog writes — require conflict-free replicated data types or an external coordination layer to reconcile concurrent updates to the same record, and should not be adopted before automated failover drills prove that catalog consistency holds under partition. Bake those drills into the operational runbook; redundancy that has never been exercised under a partition is an assumption, not a guarantee.
@@ -219,6 +252,37 @@ Portals serving multiple jurisdictions need geographic redundancy, and replicate
 ## Observability for Harvest Pipelines
 
 A harvest pipeline that cannot be observed cannot be operated. Structured logging (JSON, one event per line) must capture, at minimum, the harvest initiation timestamp, source identifier, record counts, the HTTP status distribution, and every resumption-token lifecycle event, all correlated by a per-run request ID. Metrics should expose queue depth, transformation latency, validation-failure rate per source, quarantine accumulation, and index refresh duration; distributed tracing should let an operator follow a single record from the `GetRecord` call through validation to the index write. For agency deployments, audit logs are cryptographically signed, retained per records-management schedule, and exported to a central SIEM. The protocol and interoperability baselines for all of this remain the [Open Archives Initiative Protocol for Metadata Harvesting](https://www.openarchives.org/pmh/) specification and the [OGC Catalogue Services Specification](https://www.ogc.org/standard/cat/).
+
+## Harvest Configuration Belongs to the Relationship
+
+Each upstream comes with a set of facts that are not really technical settings: how often it publishes, what it will tolerate, who to contact when it breaks, and what was agreed about attribution or redistribution. Those facts govern the harvest and are usually scattered — a rate limit in a config file, a contact in somebody's mailbox, an agreement in a document nobody has read since it was signed.
+
+Keeping them together with the harvest configuration is worth the small effort, because every one of them is needed at exactly the moment the harvest goes wrong. When a source starts returning errors at three in the morning, the useful question is not what the retry policy is; it is whether this source is expected to be up at three in the morning, and who is going to be annoyed if it is retried aggressively until it comes back.
+
+<svg viewBox="0 0 780 210" role="img" aria-label="Fields to keep alongside each harvest configuration: publication cadence, agreed rate limits, technical and organisational contacts, and the terms of use. Each is shown with the moment at which it is needed, which is usually during an incident rather than during setup." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>What to record next to a source's harvest settings</title>
+  <desc>Four fields kept with each source configuration and the situation in which each is needed.</desc>
+  <rect x="0" y="0" width="780" height="210" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="368" height="80" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="24" width="368" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="34" y="50" font-size="12" font-weight="700" fill="currentColor">publication cadence</text>
+  <text x="34" y="72" font-size="11" fill="currentColor" opacity="0.85">needed when: deciding whether silence</text>
+  <text x="34" y="90" font-size="11" fill="currentColor" opacity="0.85">from this source is a fault</text>
+  <rect x="398" y="24" width="368" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="418" y="50" font-size="12" font-weight="700" fill="currentColor">agreed rate limits</text>
+  <text x="418" y="72" font-size="11" fill="currentColor" opacity="0.85">needed when: a backlog tempts someone</text>
+  <text x="418" y="90" font-size="11" fill="currentColor" opacity="0.85">to raise concurrency to catch up</text>
+  <rect x="14" y="114" width="368" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="34" y="140" font-size="12" font-weight="700" fill="currentColor">contacts, both kinds</text>
+  <text x="34" y="162" font-size="11" fill="currentColor" opacity="0.85">needed when: the endpoint changed, or</text>
+  <text x="34" y="180" font-size="11" fill="currentColor" opacity="0.85">records are arriving malformed</text>
+  <rect x="398" y="114" width="368" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="418" y="140" font-size="12" font-weight="700" fill="currentColor">terms of use</text>
+  <text x="418" y="162" font-size="11" fill="currentColor" opacity="0.85">needed when: someone asks whether these</text>
+  <text x="418" y="180" font-size="11" fill="currentColor" opacity="0.85">records may be republished or redistributed</text>
+</svg>
+
+Store them in the same version-controlled manifest as the technical settings, and the review of a harvest change becomes a review of the whole relationship rather than of a timeout value. It also means the answer to "may we publish this" is in the repository rather than in the memory of whoever set the source up.
 
 ## Operational Troubleshooting
 

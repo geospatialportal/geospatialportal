@@ -7,4 +7,5 @@ module.exports = {
   tree: nav.tree,
   sections: nav.sections,
   featured: nav.featured,
+  recent: nav.recent,
 };

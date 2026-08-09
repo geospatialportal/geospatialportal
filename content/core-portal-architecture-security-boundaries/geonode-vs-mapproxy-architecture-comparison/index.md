@@ -17,6 +17,7 @@ The hybrid topology below captures the recommended split: MapProxy as a stateles
 <svg viewBox="0 0 960 470" role="img" aria-label="Hybrid topology splitting read-heavy tile traffic to a stateless MapProxy data plane and writes, metadata and admin traffic to a stateful GeoNode control plane, both backed by GeoServer and PostGIS" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>Hybrid topology: stateless MapProxy data plane in front of a stateful GeoNode control plane</title>
   <desc>A client enters at a load balancer that splits traffic two ways. Read-heavy tile requests flow to MapProxy, a stateless tile cache in the read-optimized data plane. Writes, metadata and admin requests flow to GeoNode, the Django portal in the stateful governance control plane. Both MapProxy and GeoNode call the shared GeoServer OGC engine, which reads and writes the PostGIS database; GeoNode also holds direct application state in PostGIS.</desc>
+  <rect x="0" y="0" width="960" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-hyb" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-arrow-hyb-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -34,8 +35,8 @@ The hybrid topology below captures the recommended split: MapProxy as a stateles
   <path d="M511,310 C548,290 560,266 587,252" fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#gp-arrow-hyb)"/>
   <path d="M742,236 L787,236" fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#gp-arrow-hyb)"/>
   <path d="M511,344 C690,452 820,430 864,268" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#gp-arrow-hyb)"/>
-  <text x="320" y="156" text-anchor="middle" font-size="10.5" fill="var(--accent,#0d9488)">read-heavy tiles</text>
-  <text x="320" y="300" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity="0.75">writes · metadata · admin</text>
+  <text x="340" y="150" text-anchor="end" font-size="10.5" fill="var(--accent,#0d9488)">read-heavy tiles</text>
+  <text x="340" y="296" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.75">writes · metadata · admin</text>
   <text x="688" y="430" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity="0.7">direct app state</text>
   <!-- nodes -->
   <g font-size="12.5" text-anchor="middle" fill="currentColor">
@@ -65,6 +66,7 @@ The cleanest mental model is to map each product to a trust zone. GeoNode stradd
 <svg viewBox="0 0 960 446" role="img" aria-label="Comparison matrix of GeoNode, MapProxy and the recommended hybrid pattern across state, user model, metadata, scaling unit, failure mode and ideal traffic" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>GeoNode vs MapProxy vs the hybrid pattern, row by row</title>
   <desc>A six-row matrix. State: GeoNode is stateful in database, media and sessions; MapProxy is stateless with a disposable cache; the hybrid splits a stateless edge from a stateful core. User model: GeoNode has built-in RBAC, MapProxy has none and delegates upstream, the hybrid has GeoNode authorize while the proxy forwards tokens. Metadata CSW catalog: GeoNode yes, MapProxy no, hybrid yes via GeoNode. Scaling unit: GeoNode scales a coordinated app, database and Celery tier, MapProxy scales identical stateless workers, the hybrid scales each tier independently. Failure mode: GeoNode risks database saturation and migration drift, MapProxy risks cache-miss storms, the hybrid isolates failure per tier. Ideal traffic: GeoNode for writes, admin and harvesting, MapProxy for high-volume tile reads, the hybrid for cached reads plus governed writes.</desc>
+  <rect x="0" y="0" width="960" height="446" fill="var(--surface,#fff)"/>
   <defs>
     <clipPath id="gp-mtx-clip"><rect x="0" y="0" width="960" height="446" rx="12"/></clipPath>
   </defs>
@@ -263,6 +265,48 @@ drift-detection:
 ```
 
 The `--check --dry-run` migration guard is the single highest-value gate for GeoNode, because an un-generated migration that reaches production is the most common cause of a failed rollout. On the MapProxy side, `mapproxy-util scales` confirms that the configured scale set matches the well-known OGC grid the clients expect, preventing the subtle off-by-one tile boundary bugs that only appear at certain zoom levels. Automated drift detection — a `helm diff` that fails on divergence — ensures runtime configuration never silently wanders away from the version-controlled declaration, which is the same GitOps discipline applied across [Reverse Proxy Configuration for WMS/WFS](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/reverse-proxy-configuration-for-wmswfs/). Production Django settings should additionally follow the [Django production deployment guidelines](https://docs.djangoproject.com/en/stable/howto/deployment/) so that Gunicorn worker counts, static collection, and connection pooling are parameterized per environment rather than hardcoded.
+
+## Migration Path: Adding a Caching Tier to a Portal Already in Production
+
+Most teams do not choose between these stacks on a blank page. They have a GeoNode instance that has been serving an agency for two years, its tile latency is climbing, and the real question is how to introduce a caching data plane without a flag day. The migration is safe when it is staged so that every step is independently reversible and no step requires the portal to be unavailable.
+
+<svg viewBox="0 0 800 250" role="img" aria-label="A four-stage migration from a single GeoNode portal to a hybrid topology. Stage one deploys MapProxy alongside, serving nobody. Stage two mirrors a copy of production tile traffic to it to warm the cache and compare output. Stage three moves one basemap layer to the cache behind a feature flag. Stage four moves the remaining read-heavy layers, leaving writes, metadata and administration on GeoNode." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Staging the move to a hybrid topology without a flag day</title>
+  <desc>Four sequential stages, each with what is deployed and what makes it reversible, ending with read traffic on the cache and write traffic on the portal.</desc>
+  <defs><marker id="mig-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="800" height="250" fill="var(--surface,#fff)"/>
+  <rect x="12" y="30" width="180" height="92" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="102" y="54" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">1 · Deploy dark</text>
+  <text x="102" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">cache tier runs, serves</text>
+  <text x="102" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">no client traffic</text>
+  <text x="102" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">revert: delete it</text>
+  <rect x="208" y="30" width="180" height="92" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="298" y="54" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">2 · Mirror traffic</text>
+  <text x="298" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">copy of real requests</text>
+  <text x="298" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">warms cache, diffs output</text>
+  <text x="298" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">revert: stop mirroring</text>
+  <rect x="404" y="30" width="180" height="92" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="404" y="30" width="180" height="92" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="494" y="54" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">3 · One layer live</text>
+  <text x="494" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">basemap only, behind</text>
+  <text x="494" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">a routing flag</text>
+  <text x="494" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">revert: flip the flag</text>
+  <rect x="600" y="30" width="188" height="92" rx="8" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="600" y="30" width="188" height="92" rx="8" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="694" y="54" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">4 · Reads on cache</text>
+  <text x="694" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">writes, metadata, admin</text>
+  <text x="694" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">stay on the portal</text>
+  <text x="694" y="112" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.82">revert: route reads back</text>
+  <line x1="194" y1="76" x2="206" y2="76" stroke="currentColor" stroke-width="1.7" marker-end="url(#mig-a)" opacity="0.6"/>
+  <line x1="390" y1="76" x2="402" y2="76" stroke="currentColor" stroke-width="1.7" marker-end="url(#mig-a)" opacity="0.6"/>
+  <line x1="586" y1="76" x2="598" y2="76" stroke="currentColor" stroke-width="1.7" marker-end="url(#mig-a)" opacity="0.6"/>
+  <text x="16" y="164" font-size="12" font-weight="700" fill="currentColor">The gate between stages is a measurement, not a calendar date</text>
+  <text x="16" y="188" font-size="11.5" fill="currentColor" opacity="0.85">2 → 3   mirrored responses match the portal byte-for-byte on a sampled tile set</text>
+  <text x="16" y="208" font-size="11.5" fill="currentColor" opacity="0.85">3 → 4   cache hit ratio above target for a full weekly traffic cycle, including the quiet weekend</text>
+  <text x="16" y="228" font-size="11.5" fill="currentColor" opacity="0.85">4 → done   portal CPU falls and stays down while tile p99 improves — both must move</text>
+</svg>
+
+Stage two is the one worth insisting on. Mirroring costs nothing a reader can see and answers the question that decides everything downstream: does the caching tier render the same pixels the portal does? Differences in label placement, resampling, or transparent-background handling between the portal's renderer path and the cache's upstream path are common, cosmetic, and completely unacceptable to publish silently to an agency map that people screenshot into documents. Catch them while nobody is looking at the output.
 
 ## Operational Troubleshooting Matrix
 

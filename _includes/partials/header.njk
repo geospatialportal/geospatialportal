@@ -29,5 +29,10 @@
         {%- endfor -%}
       </ul>
     </nav>
+
+    <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme" title="Switch theme">
+      {{ icon("sun", "theme-icon-light") }}
+      {{ icon("moon", "theme-icon-dark") }}
+    </button>
   </div>
 </header>

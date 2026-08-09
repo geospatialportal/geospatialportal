@@ -113,6 +113,59 @@ module.exports = async function (eleventyConfig) {
     }
   });
 
+  // ---- FAQ structured data ----
+  // The FAQ accordions are built client-side from a plain "## FAQ" section, so the
+  // structured data has to be derived from the same markup at build time. Anything
+  // without an FAQ section is passed through untouched.
+  eleventyConfig.addTransform("faqSchema", function (content, outputPath) {
+    if (!outputPath || !outputPath.endsWith(".html")) return content;
+
+    const section = content.match(
+      /<h2[^>]*>\s*(?:FAQ|Frequently asked questions)\s*(?:<a[^>]*class="heading-anchor"[^>]*>.*?<\/a>)?\s*<\/h2>([\s\S]*?)(?=<h2|<\/div>)/i
+    );
+    if (!section) return content;
+
+    const strip = (html) =>
+      html
+        .replace(/<a[^>]*class="heading-anchor"[^>]*>.*?<\/a>/gi, "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;|&#39;/g, "'")
+        .replace(/&nbsp;/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const entries = [];
+    const blocks = section[1].split(/<h3[^>]*>/i).slice(1);
+    for (const block of blocks) {
+      const split = block.indexOf("</h3>");
+      if (split === -1) continue;
+      const question = strip(block.slice(0, split));
+      const answer = strip(block.slice(split + 5));
+      if (question && answer) entries.push({ question, answer });
+    }
+    if (!entries.length) return content;
+
+    const jsonld = {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      mainEntity: entries.map((e) => ({
+        "@type": "Question",
+        name: e.question,
+        acceptedAnswer: { "@type": "Answer", text: e.answer },
+      })),
+    };
+
+    return content.replace(
+      "</body>",
+      `<script type="application/ld+json">\n${JSON.stringify(jsonld)}\n</script>\n</body>`
+    );
+  });
+
   return {
     dir: {
       input: ".",

@@ -19,6 +19,7 @@ The pipeline below enforces parity through discrete, auditable gates — static 
 <svg viewBox="0 0 1000 240" role="img" aria-label="Five-gate geospatial CI parity pipeline: static validation, ephemeral provisioning, spatial data validation, canary promotion, and drift detection in sequence, with drift detection continuously reconciling the live cluster back to the committed manifest" xmlns="http://www.w3.org/2000/svg" style="max-width:1000px;width:100%;height:auto;font-family:inherit">
   <title>Five-gate environment-parity pipeline for geospatial CI/CD</title>
   <desc>A left-to-right pipeline of five gates that each independently block promotion. Gate one, static validation, lints infrastructure-as-code and policy and runs OGC schema checks. Gate two, ephemeral provisioning, stands up an isolated environment mirroring production limits, egress, IOPS, and storage. Gate three, spatial data validation, asserts CRS, topology, and query plans against the live database and requires EXPLAIN to use spatial indexes. Gate four, canary promotion, routes a fraction of production traffic while watching latency and error codes. Gate five, drift detection, runs continuous compliance scans and GitOps reconciliation. A feedback loop runs from drift detection back to the start, continuously reverting drift to the committed manifest.</desc>
+  <rect x="0" y="0" width="1000" height="240" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-pipe-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-pipe-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -77,6 +78,7 @@ The ordering matters. Static validation runs against code, costing seconds and c
 <svg viewBox="0 0 920 430" role="img" aria-label="Three-layer parity model: the infrastructure layer (declarative provisioning of network, IAM, IOPS, and compute) is enforced by static validation and ephemeral provisioning; the service layer (digest-pinned immutable images) is enforced by the static policy bundle and canary promotion; the data layer (PostGIS extensions, GIST indexes, spatial_ref_sys, and migration history) is enforced by spatial data validation; drift detection runs continuously across all three layers" xmlns="http://www.w3.org/2000/svg" style="max-width:920px;width:100%;height:auto;font-family:inherit">
   <title>Three-layer parity model with CI gates mapped to the layer each one enforces</title>
   <desc>Three stacked layers of the stack. The infrastructure layer covers declarative provisioning of network topology, IAM roles, storage IOPS, and compute limits, identical per workspace, and is enforced by the static validation and ephemeral provisioning gates. The service layer covers immutable, digest-pinned container images that bundle the GDAL, PROJ, and GEOS toolchain and remove dependency divergence, enforced by the static policy bundle and canary promotion. The data layer holds state no image digest captures — PostGIS extension versions, GIST indexes, the spatial_ref_sys table, and migration history — and is enforced by the spatial data validation gate against a production-equivalent instance. A vertical rail on the right marks drift detection continuously reconciling all three layers against the committed manifest.</desc>
+  <rect x="0" y="0" width="920" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-par-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
   </defs>
@@ -218,6 +220,45 @@ allowed_storage_class := {"fast-ssd-replicated"}
 ```
 
 Because the same policy bundle runs in every pipeline, a parity rule added once is enforced everywhere — there is no environment where the gate is quietly skipped. When component selection itself is in question, align the policy baseline with the trade-offs documented in the [GeoNode vs MapProxy Architecture Comparison](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/geonode-vs-mapproxy-architecture-comparison/) so that the invariant set reflects the components you actually run.
+
+## The Parts of a Spatial Stack That Drift Silently
+
+Parity work usually starts with infrastructure — same node sizes, same manifests, same secrets shape — and stops there, because that is the part a pipeline can diff. The components that actually break a geospatial deployment when they differ are further down and are rarely pinned at all: the geospatial libraries compiled into every image, and the reference data those libraries load at run time.
+
+A projection library carries a grid-shift and datum database that is updated independently of the library itself. Two environments running the same nominal library version, built two months apart, can resolve the same coordinate transformation to results that differ by metres — enough to move a parcel boundary across a fence line and far too small to notice in a screenshot. A raster library's version determines which drivers exist and how they handle overviews and nodata. A geometry library's version decides whether a repair operation returns the same geometry in both places. None of these appear in a Kubernetes manifest, and all of them change what the portal outputs.
+
+<svg viewBox="0 0 800 244" role="img" aria-label="Four layers of a geospatial stack ranked by how visible drift is between environments. Infrastructure and manifests are highly visible and usually pinned. Application versions are visible in image tags. Geospatial libraries are pinned only if the image build pins them. Reference data such as projection grids and datum databases is almost never pinned and produces differences measured in metres." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>How visible drift is, layer by layer</title>
+  <desc>Four stacked layers from most visible to least: infrastructure, application version, geospatial libraries, and reference data, each with how it is usually pinned and what a difference produces.</desc>
+  <rect x="0" y="0" width="800" height="244" fill="var(--surface,#fff)"/>
+  <rect x="16" y="22" width="768" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="44" font-size="12" font-weight="700" fill="currentColor">Infrastructure</text>
+  <text x="220" y="44" font-size="11" fill="currentColor" opacity="0.88">pinned in version control, diffed by the pipeline</text>
+  <text x="560" y="44" font-size="11" fill="currentColor" opacity="0.88">drift is loud</text>
+  <text x="28" y="62" font-size="10.5" fill="currentColor" opacity="0.78">nodes, manifests, network</text>
+  <text x="220" y="62" font-size="10.5" fill="currentColor" opacity="0.78">plan output shows it before merge</text>
+  <rect x="16" y="80" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="28" y="102" font-size="12" font-weight="700" fill="currentColor">Application</text>
+  <text x="220" y="102" font-size="11" fill="currentColor" opacity="0.88">pinned by image tag — if the tag is a digest</text>
+  <text x="560" y="102" font-size="11" fill="currentColor" opacity="0.88">drift is visible</text>
+  <text x="28" y="120" font-size="10.5" fill="currentColor" opacity="0.78">portal, renderer, workers</text>
+  <text x="220" y="120" font-size="10.5" fill="currentColor" opacity="0.78">a moving tag silently republishes</text>
+  <rect x="16" y="138" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <text x="28" y="160" font-size="12" font-weight="700" fill="currentColor">Spatial libraries</text>
+  <text x="220" y="160" font-size="11" fill="currentColor" opacity="0.88">pinned only if the image build pins them</text>
+  <text x="560" y="160" font-size="11" fill="currentColor" opacity="0.88">drift is quiet</text>
+  <text x="28" y="178" font-size="10.5" fill="currentColor" opacity="0.78">projection, raster, geometry</text>
+  <text x="220" y="178" font-size="10.5" fill="currentColor" opacity="0.78">a rebuild picks up a new minor version</text>
+  <rect x="16" y="196" width="768" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.22"/>
+  <rect x="16" y="196" width="768" height="48" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="28" y="218" font-size="12" font-weight="700" fill="currentColor">Reference data</text>
+  <text x="220" y="218" font-size="11" fill="currentColor" opacity="0.88">almost never pinned, updated inside the base image</text>
+  <text x="560" y="218" font-size="11" fill="currentColor" opacity="0.88">drift is silent</text>
+  <text x="28" y="236" font-size="10.5" fill="currentColor" opacity="0.78">grid shifts, datum database</text>
+  <text x="220" y="236" font-size="10.5" fill="currentColor" opacity="0.78">same coordinates, different metres</text>
+</svg>
+
+The parity gate that catches the bottom two rows is not a version diff but an output diff: transform a fixed set of control points through the deployed stack in each environment and compare the results to a recorded expectation. A handful of coordinates covering the portal's real extent, checked to a stated tolerance, turns an invisible library difference into a failed pipeline stage — and it keeps working when a base image is rebuilt for a security patch and quietly brings a new projection database with it.
 
 ## Authentication and API Boundary Enforcement Across Tiers
 

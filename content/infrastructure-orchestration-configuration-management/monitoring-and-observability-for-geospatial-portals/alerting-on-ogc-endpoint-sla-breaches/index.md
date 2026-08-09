@@ -24,9 +24,10 @@ It is a hands-on companion to [Monitoring and Observability for Geospatial Porta
 
 The flow below shows the prober issuing a real OGC request, Prometheus recording the probe result and burn rate, and a fast/slow burn-rate pair deciding whether Alertmanager pages.
 
-<svg viewBox="0 0 920 340" role="img" aria-label="SLO probe and alert flow: the blackbox exporter issues a real GetCapabilities request to the public OGC endpoint and checks status and body, Prometheus scrapes the probe result, recording rules compute error budget burn rate, and a multi-window rule routes fast or slow burn to Alertmanager" xmlns="http://www.w3.org/2000/svg" style="max-width:920px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="2 70 914 196" role="img" aria-label="SLO probe and alert flow: the blackbox exporter issues a real GetCapabilities request to the public OGC endpoint and checks status and body, Prometheus scrapes the probe result, recording rules compute error budget burn rate, and a multi-window rule routes fast or slow burn to Alertmanager" xmlns="http://www.w3.org/2000/svg" style="max-width:914px;width:100%;height:auto;font-family:inherit">
   <title>Blackbox OGC probe to burn-rate recording rules to multi-window alert routing</title>
   <desc>The blackbox exporter issues a real GetCapabilities or GetMap request across the public ingress to the OGC endpoint, then validates the HTTP status and matches the response body against an expected pattern. Prometheus scrapes the probe module, which yields a probe success value and a request duration. Recording rules turn those into an error-budget burn rate over both a short and a long window. A multi-window alerting rule fires only when both windows agree, and Alertmanager routes the page to on-call.</desc>
+  <rect x="2" y="70" width="914" height="196" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-ogc-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-ogc-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -195,6 +196,42 @@ receivers:
 
 The endpoints being probed are the same ones fronted by the portal's ingress, so pair this alerting with the caching and routing controls in [Reverse Proxy Configuration for WMS/WFS](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/reverse-proxy-configuration-for-wmswfs/) — a probe that starts failing often points straight at a proxy change.
 
+## Choosing the window before choosing the threshold
+
+An SLA alert has two numbers and teams usually argue about the wrong one. The threshold — 99.5% of requests under a second — is a policy decision that someone outside engineering can have an opinion about. The evaluation window is a technical decision that determines whether the alert is useful, and it is the one that decides how often you are woken for nothing.
+
+A short window is sensitive and noisy: at one minute, a single slow batch of tiles from one client can breach a 99.5% target, so the alert fires during events no user noticed. A long window is quiet and late: at an hour, a total outage takes many minutes to move the ratio far enough to fire, because the healthy requests already recorded dilute the failing ones. Neither is wrong; they answer different questions, which is why mature alert sets carry both.
+
+<svg viewBox="0 0 790 246" role="img" aria-label="The trade-off between short and long evaluation windows. A one-minute window detects a total outage in about a minute but also fires on brief harmless blips. A one-hour window ignores blips but takes many minutes to detect a total outage. A pair of rules, a fast burn rule and a slow burn rule, covers both cases." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Fast and slow rules against the same error-budget target</title>
+  <desc>Three rows comparing a one-minute window, a one-hour window, and the pair used together, each with detection time for a total outage and the false-page behaviour on brief blips.</desc>
+  <rect x="0" y="0" width="790" height="246" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">RULE</text>
+  <text x="230" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">CATCHES A TOTAL OUTAGE IN</text>
+  <text x="500" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">ON A 30-SECOND BLIP</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="66" font-size="12" font-weight="700" fill="currentColor">1-minute window</text>
+  <text x="20" y="86" font-size="10.5" fill="currentColor" opacity="0.8">sensitive</text>
+  <text x="230" y="76" font-size="11" fill="currentColor" opacity="0.88">about a minute</text>
+  <text x="500" y="76" font-size="11" fill="currentColor" opacity="0.88">pages — and nobody noticed the blip</text>
+  <rect x="16" y="104" width="758" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="128" font-size="12" font-weight="700" fill="currentColor">1-hour window</text>
+  <text x="20" y="148" font-size="10.5" fill="currentColor" opacity="0.8">stable</text>
+  <text x="230" y="138" font-size="11" fill="currentColor" opacity="0.88">many minutes — diluted by healthy history</text>
+  <text x="500" y="138" font-size="11" fill="currentColor" opacity="0.88">silent, correctly</text>
+  <rect x="16" y="166" width="758" height="64" rx="7" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="16" y="166" width="758" height="64" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="20" y="190" font-size="12" font-weight="700" fill="currentColor">Both, with different urgency</text>
+  <text x="20" y="210" font-size="10.5" fill="currentColor" opacity="0.8">fast rule pages, slow rule opens a ticket</text>
+  <text x="230" y="200" font-size="11" fill="currentColor" opacity="0.88">fast: about a minute</text>
+  <text x="230" y="220" font-size="11" fill="currentColor" opacity="0.88">slow: catches the drizzle a fast rule misses</text>
+  <text x="500" y="200" font-size="11" fill="currentColor" opacity="0.88">fast rule requires the breach to persist</text>
+  <text x="500" y="220" font-size="11" fill="currentColor" opacity="0.88">across two consecutive evaluations</text>
+</svg>
+
+The pairing matters because the two failure shapes are genuinely different. A total outage is caught by the fast rule. A slow degradation — a 2% failure rate that persists all day, well inside any single short window's tolerance — is invisible to the fast rule and obvious to the slow one, and it is the shape that quietly consumes a month's error budget without a single page. Give the fast rule a short "for" duration so a momentary spike must persist before it pages, and give the slow rule a lower urgency, because by construction it describes something that has already been happening for an hour and will still be there in ten minutes.
+
 ## Verification
 
 ```bash
@@ -214,6 +251,36 @@ curl -s 'http://prometheus.monitoring:9090/api/v1/query?query=slo:error_budget_b
 ```
 
 A `probe_success 1` in step 1 with a matched body confirms the module asserts on content, not just status. If step 3 returns nothing, the recording rule file was not loaded — check `rule_files` in the Prometheus config and the `/rules` page.
+
+## Which endpoint the probe should call
+
+An availability alert is only as honest as the request it makes, and for OGC services the easy choice is the misleading one. `GetCapabilities` is the obvious probe target — it is cheap, it needs no parameters, and it returns a document that is easy to assert on — and it is frequently served entirely from cache. A probe that only calls it will report a healthy portal while every renderer is down, because the one endpoint being checked never touches a renderer.
+
+<svg viewBox="0 0 790 236" role="img" aria-label="Four probe targets ordered by how much of the stack each exercises. A capabilities request may be answered from cache and proves almost nothing. A tile request from a known warm area proves the cache path. A tile request from a deliberately uncached area proves the renderer. A feature query with a filter proves the database path. A complete probe set includes one of each." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>How deep each probe reaches into the stack</title>
+  <desc>Four probe types drawn as nested depths: capabilities reaching only the edge, warm tile reaching the cache, cold tile reaching the renderer, and filtered feature query reaching the database.</desc>
+  <rect x="0" y="0" width="790" height="236" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Probe reach — each bar ends at the deepest component it proves</text>
+  <line x1="150" y1="36" x2="150" y2="212" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.35"/>
+  <line x1="330" y1="36" x2="330" y2="212" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.35"/>
+  <line x1="510" y1="36" x2="510" y2="212" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.35"/>
+  <text x="150" y="228" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">edge</text>
+  <text x="330" y="228" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">cache</text>
+  <text x="510" y="228" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">renderer</text>
+  <text x="690" y="228" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">database</text>
+  <rect x="20" y="44" width="130" height="34" rx="5" fill="var(--accent,#0d9488)" opacity="0.5"/>
+  <text x="160" y="66" font-size="11.5" font-weight="600" fill="currentColor">GetCapabilities — often pure cache</text>
+  <rect x="20" y="90" width="310" height="34" rx="5" fill="var(--accent,#0d9488)" opacity="0.42"/>
+  <text x="340" y="112" font-size="11.5" font-weight="600" fill="currentColor">tile from a warm area — proves the cache path</text>
+  <rect x="20" y="136" width="490" height="34" rx="5" fill="var(--accent,#0d9488)" opacity="0.34"/>
+  <text x="520" y="158" font-size="11.5" font-weight="600" fill="currentColor">tile from a cold area — proves rendering</text>
+  <rect x="20" y="182" width="670" height="34" rx="5" fill="var(--accent,#0d9488)" opacity="0.26"/>
+  <text x="24" y="204" font-size="11.5" font-weight="600" fill="currentColor">filtered feature query — proves the whole path to the data</text>
+</svg>
+
+Run one probe of each depth and alert on them separately, because the pattern of which probes fail is the diagnosis. Capabilities up and cold tiles down points at the renderer; everything up except the feature query points at the database or its pool; all four down points at the edge or at DNS. A single composite "is the portal up" check collapses that information into one bit and hands the on-call engineer nothing but a starting position.
+
+Two cautions on the deeper probes. Choose the cold-tile coordinates from an area with real data but negligible traffic, and rotate them, or the probe warms its own target and quietly becomes a cache check within a day. And keep the probe's request cost small enough that its own load is irrelevant — a filtered query over a bounded extent, not a full-table scan that the database will feel every minute of every day.
 
 ## Troubleshooting matrix
 

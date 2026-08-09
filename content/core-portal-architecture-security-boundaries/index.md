@@ -18,9 +18,10 @@ This architecture reference is one half of the wider open-source portal operatio
 
 The reference topology below shows how requests cross trust zones — from the public edge, through the application tier, and into the restricted data zone — with each boundary enforcing its own controls.
 
-<svg viewBox="0 0 920 440" role="img" aria-label="Reference request topology showing a client crossing the public edge zone, application zone, and restricted data zone of a geospatial portal" xmlns="http://www.w3.org/2000/svg" style="max-width:920px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="4 62 902 304" role="img" aria-label="Reference request topology showing a client crossing the public edge zone, application zone, and restricted data zone of a geospatial portal" xmlns="http://www.w3.org/2000/svg" style="max-width:902px;width:100%;height:auto;font-family:inherit">
   <title>Reference request topology across trust zones</title>
   <desc>A map or OGC client enters the public edge zone at the edge proxy. The edge forwards authenticated, TLS-terminated, rate-limited traffic to the GeoNode portal and cacheable tile traffic to the MapProxy cache in the application zone. The portal then reads and writes the PostGIS database and dispatches asynchronous jobs to the worker queue in the restricted data zone.</desc>
+  <rect x="4" y="62" width="902" height="304" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-topo" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-arrow-topo-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -111,6 +112,7 @@ spec:
 <svg viewBox="0 0 760 520" role="img" aria-label="Trust-zone boundary map showing the security control enforced at each crossing from the untrusted internet down to the restricted data zone" xmlns="http://www.w3.org/2000/svg" style="max-width:760px;width:100%;height:auto;font-family:inherit">
   <title>Trust-zone boundary map with the control enforced at each crossing</title>
   <desc>An inbound request descends from the untrusted internet through three boundaries. Crossing one into the public edge zone enforces TLS termination, the ModSecurity WAF, and rate-limiting. Crossing two into the application trust zone enforces mutual TLS plus JWT signature, audience, expiry, and tenant-claim validation. Crossing three into the restricted data zone enforces a default-deny NetworkPolicy and scoped IAM roles.</desc>
+  <rect x="0" y="0" width="760" height="520" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-zone" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
   </defs>
@@ -149,6 +151,7 @@ Agency deployments rarely manage credentials locally. They federate to an existi
 <svg viewBox="0 0 880 430" role="img" aria-label="Sequence diagram of the OIDC and JWT request flow, with the edge gateway validating the token before any request reaches the application tier" xmlns="http://www.w3.org/2000/svg" style="max-width:880px;width:100%;height:auto;font-family:inherit">
   <title>OIDC / JWT request flow with gateway-side validation</title>
   <desc>The client completes an authorization-code login with the identity provider (Keycloak or Dex), which issues a signed RS256 JWT. The client sends the request with the bearer token to the edge gateway. The gateway validates the JWKS signature, audience, expiry, and tenant claim at the gate, then proxies the request to GeoServer or MapProxy with scoped tenant and role headers. The application returns tiles or features to the client.</desc>
+  <rect x="0" y="0" width="880" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-seq" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
   </defs>
@@ -299,6 +302,7 @@ A GitOps reconciler — Argo CD or Flux — watches the manifest repository and 
 <svg viewBox="0 0 860 340" role="img" aria-label="GitOps reconcile loop from the manifest repository through the CI gate and reconciler to the Kubernetes cluster, with a drift-detection feedback path back to the repository" xmlns="http://www.w3.org/2000/svg" style="max-width:860px;width:100%;height:auto;font-family:inherit">
   <title>GitOps reconcile loop with drift detection</title>
   <desc>A merge into the manifest repository of Terraform and Helm passes a CI gate that runs terraform plan, kubeconform schema checks, and a synthetic OGC test. Validated manifests flow to the reconciler, Argo CD or Flux, which converges the Kubernetes cluster onto Git. A dashed drift-detection path runs from the live cluster back to the repository, raising an alert and self-healing. Promotion is a git merge and rollback is a git revert.</desc>
+  <rect x="0" y="0" width="860" height="340" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-gitops" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-arrow-drift" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -316,8 +320,8 @@ A GitOps reconciler — Argo CD or Flux — watches the manifest repository and 
   </g>
   <g font-size="10.5" text-anchor="middle" fill="currentColor" fill-opacity="0.75">
     <text x="223" y="178">merge</text>
-    <text x="453" y="178">validated</text>
-    <text x="673" y="178">converge</text>
+    <text x="453" y="178" font-size="9">valid</text>
+    <text x="673" y="178" font-size="9">sync</text>
   </g>
   <!-- nodes -->
   <g text-anchor="middle" fill="currentColor">
@@ -336,6 +340,65 @@ A GitOps reconciler — Argo CD or Flux — watches the manifest repository and 
   </g>
   <text x="430" y="300" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity="0.6">promotion = git merge · rollback = git revert · audit = commit history</text>
 </svg>
+
+## Capacity, Saturation and the Failure Modes That Follow
+
+Security boundaries decide what a request is allowed to do; capacity decides whether the portal can do it. The two interact more than most architecture documents admit, because saturation is where security controls fail open. A gateway that cannot reach its identity provider within the JWT validation timeout has to choose between rejecting every request and letting them through unvalidated, and a great many production configurations quietly choose the second. A renderer whose queue is full returns errors that a poorly configured cache stores as if they were tiles. A database at its connection ceiling refuses the portal's tenant-scoped session before it refuses the reporting job that connects with a superuser role. Understanding where each tier saturates first is therefore part of the security design, not a separate performance exercise.
+
+Each tier in the reference topology has a characteristic constraint, and they are not the same quantity. The edge saturates on concurrent connections and TLS handshakes — cheap per request, but a slippy map opens many of them at once, and a browser fetching a viewport of thirty tiles is thirty concurrent connections from one reader. The application tier saturates on worker processes, each of which is occupied for the whole duration of a request, so a single slow OGC call holds a worker that could have served dozens of catalogue pages. The rendering tier saturates on CPU and, for vector styling, on memory bandwidth. The database saturates on connections long before it saturates on query throughput, which is why a connection pooler is not an optimisation but a structural requirement. Reasoning about the portal as one system with one capacity number hides all four of these and guarantees that the first incident is a surprise.
+
+<svg viewBox="0 0 820 296" role="img" aria-label="Each tier of the portal has a different limiting resource and a different signature when it saturates. The edge is limited by concurrent connections and shows rising TLS handshake latency. The application tier is limited by worker occupancy and shows a queue that never drains. The rendering tier is limited by CPU and shows tile latency rising while throughput stays flat. The database is limited by connections and shows immediate connection refusals rather than slow queries." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:820px;display:block;margin:1.5rem auto;">
+  <title>The limiting resource and saturation signature of each tier</title>
+  <desc>Four rows, one per tier, giving the resource that runs out first, the metric that moves first, and the mistake commonly made when reading that signal.</desc>
+  <rect x="0" y="0" width="820" height="296" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">TIER</text>
+  <text x="180" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">RUNS OUT OF</text>
+  <text x="370" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">MOVES FIRST</text>
+  <text x="580" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">MISREAD AS</text>
+  <line x1="16" y1="34" x2="804" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="44" width="788" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.4"/>
+  <text x="30" y="66" font-size="12" font-weight="700" fill="currentColor">Edge</text>
+  <text x="30" y="86" font-size="10.5" fill="currentColor" opacity="0.8">TLS, routing, rate limits</text>
+  <text x="180" y="66" font-size="11" fill="currentColor" opacity="0.88">concurrent connections</text>
+  <text x="180" y="86" font-size="10.5" fill="currentColor" opacity="0.78">one viewport = many sockets</text>
+  <text x="370" y="66" font-size="11" fill="currentColor" opacity="0.88">handshake time, not 5xx</text>
+  <text x="370" y="86" font-size="10.5" fill="currentColor" opacity="0.78">accept queue depth</text>
+  <text x="580" y="76" font-size="11" fill="currentColor" opacity="0.88">&#8220;the network is slow&#8221;</text>
+  <rect x="16" y="106" width="788" height="54" rx="7" fill="var(--accent,#0d9488)" opacity="0.06"/>
+  <rect x="16" y="106" width="788" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="30" y="128" font-size="12" font-weight="700" fill="currentColor">Application</text>
+  <text x="30" y="148" font-size="10.5" fill="currentColor" opacity="0.8">portal, catalogue, admin</text>
+  <text x="180" y="128" font-size="11" fill="currentColor" opacity="0.88">worker occupancy</text>
+  <text x="180" y="148" font-size="10.5" fill="currentColor" opacity="0.78">one slow call holds a worker</text>
+  <text x="370" y="128" font-size="11" fill="currentColor" opacity="0.88">a queue that never drains</text>
+  <text x="370" y="148" font-size="10.5" fill="currentColor" opacity="0.78">p50 rises with p99</text>
+  <text x="580" y="138" font-size="11" fill="currentColor" opacity="0.88">&#8220;the portal needs more CPU&#8221;</text>
+  <rect x="16" y="168" width="788" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.4"/>
+  <text x="30" y="190" font-size="12" font-weight="700" fill="currentColor">Rendering</text>
+  <text x="30" y="210" font-size="10.5" fill="currentColor" opacity="0.8">tiles, styling, exports</text>
+  <text x="180" y="190" font-size="11" fill="currentColor" opacity="0.88">CPU and memory bandwidth</text>
+  <text x="180" y="210" font-size="10.5" fill="currentColor" opacity="0.78">scales with pixels, not requests</text>
+  <text x="370" y="190" font-size="11" fill="currentColor" opacity="0.88">latency up, throughput flat</text>
+  <text x="370" y="210" font-size="10.5" fill="currentColor" opacity="0.78">cache miss ratio climbing</text>
+  <text x="580" y="200" font-size="11" fill="currentColor" opacity="0.88">&#8220;traffic doubled&#8221;</text>
+  <rect x="16" y="230" width="788" height="54" rx="7" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="16" y="230" width="788" height="54" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="30" y="252" font-size="12" font-weight="700" fill="currentColor">Data</text>
+  <text x="30" y="272" font-size="10.5" fill="currentColor" opacity="0.8">PostGIS and its pooler</text>
+  <text x="180" y="252" font-size="11" fill="currentColor" opacity="0.88">connections, then work_mem</text>
+  <text x="180" y="272" font-size="10.5" fill="currentColor" opacity="0.78">ceiling reached long before CPU</text>
+  <text x="370" y="252" font-size="11" fill="currentColor" opacity="0.88">refusals, not slow queries</text>
+  <text x="370" y="272" font-size="10.5" fill="currentColor" opacity="0.78">errors arrive instantly</text>
+  <text x="580" y="262" font-size="11" fill="currentColor" opacity="0.88">&#8220;the database is down&#8221;</text>
+</svg>
+
+The right-hand column is where most incident time is lost. A database that refuses connections returns errors in microseconds, so the portal's error rate spikes while its latency graph looks healthier than usual — an operator watching latency concludes the database is fine and starts looking at the network. A rendering tier at CPU saturation shows flat throughput with rising latency, which is indistinguishable from a traffic increase unless request counts are graphed next to it. Publishing the expected signature of each saturation mode alongside the dashboards, rather than leaving it in an engineer's head, is what turns these from multi-hour investigations into a first-look diagnosis. The concrete exporters, dashboards and alert rules for capturing these signals are covered in [monitoring and observability for geospatial portals](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/monitoring-and-observability-for-geospatial-portals/).
+
+Two design consequences follow directly. First, every timeout in the request path must be shorter than the timeout of the tier in front of it, or a saturated backend accumulates work that its caller has already abandoned — the portal keeps rendering tiles for browsers that closed the connection a minute ago, and the queue never recovers without a restart. Second, load shedding belongs at the edge, where the cheapest possible rejection is available and where the tenant identity needed to shed fairly is already known. Shedding at the database, by letting connections be refused, is shedding at the most expensive point and in the least fair way: whichever tenant retries hardest wins the remaining capacity. A rate limit that is per-tenant rather than global, applied before authentication has cost anything expensive, is both a security control and the portal's only well-behaved back-pressure mechanism, and it is described in operational detail in the [API gateway, rate limiting and quota enforcement](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/api-gateway-rate-limiting-and-quota-enforcement/) topic.
+
+Sizing decisions follow from the same table. Because the tiers saturate on different resources, adding capacity to the wrong one is not merely wasteful — it moves the bottleneck somewhere less observable. Doubling renderer replicas in front of a database already at its connection ceiling converts a clean rendering queue into a wall of connection refusals, and the portal gets worse while the dashboard that prompted the change looks better. The order to reason in is: find the tier that saturates first under the traffic shape you actually serve, fix or bound that one, then re-measure, because the second bottleneck is rarely where the first one was.
+
+Traffic shape matters as much as volume here. A portal whose load is dominated by a public basemap is a caching problem and barely touches the database; the same request rate against thematic layers with per-tenant filters is a database problem that no amount of tile caching will help, because every response is unique to its caller. Before buying capacity, classify the traffic: cacheable and shared, cacheable and per-tenant, or uncacheable. Each class has a different marginal cost per request and a different tier that runs out first, and the mix is what a capacity model needs as its input.
 
 ## Operational Troubleshooting
 

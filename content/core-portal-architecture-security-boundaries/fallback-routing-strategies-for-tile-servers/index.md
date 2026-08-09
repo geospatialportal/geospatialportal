@@ -19,6 +19,7 @@ The three-tier hierarchy below shows how the routing layer degrades gracefully a
 <svg viewBox="0 0 820 372" role="img" aria-label="Three-tier tile fallback routing: a client tile request reaches the routing layer and circuit breaker, which dispatches to the primary edge cache by default, falls back to a secondary on-the-fly renderer on cache miss or repeated 5xx errors, then to a tertiary cold renderer under saturation, while active health probes from every tier feed back into the circuit breaker." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:820px;display:block;margin:1.5rem auto;">
   <title>Three-Tier Fallback Routing for Tile Servers</title>
   <desc>A top-down diagram. A client tile request flows into a central routing layer and circuit breaker. Solid arrows dispatch traffic down to three tiers: tier 1 edge cache as the default, tier 2 on-the-fly renderer on cache miss or 5xx, and tier 3 cold renderer under saturation. Dashed arrows return from each tier to the breaker, representing active health probes that govern failover.</desc>
+  <rect x="0" y="0" width="820" height="372" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="frt-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
       <polygon points="0 0, 10 3.5, 0 7" fill="currentColor" opacity="0.7"/>
@@ -121,6 +122,36 @@ server {
 
 For richer behaviour — weighted tiers, active health checks, and adaptive thresholds — many teams place HAProxy in front of the renderers; the patterns in [Configuring HAProxy for WMS Load Balancing](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/reverse-proxy-configuration-for-wmswfs/configuring-haproxy-for-wms-load-balancing/) translate directly to tile traffic, where `option redispatch` with explicit `fall` and `rise` counters governs how quickly a backend is ejected and readmitted. Active probes should always be defined with `check expect` rules that assert a valid tile response rather than a bare port open.
 
+## The Failover Budget: How Long a Reader Waits Before the Next Tier
+
+Every timeout in the routing layer is a promise about the worst case, and the promises compose. A request that tries two upstreams before succeeding spends the connect timeout plus the read timeout on the first, then the same again on the second, and the reader experiences the sum. Teams routinely set `proxy_connect_timeout 60s` out of caution and then discover that a dead primary makes every tile take a minute — the fallback works perfectly and the map is still unusable. The budget must be decided first, in reader terms, and the individual timeouts derived from it.
+
+A practical starting budget for an interactive map is two seconds to first tile byte in the worst case, because a slippy map issues tiles in parallel and any straggler holds the visual completion of the viewport. Working backwards: a one-second connect timeout on a healthy network is generous, since a reachable backend inside the same cluster completes a TCP handshake in single-digit milliseconds and anything slower is already a symptom. A failed connect therefore costs one second, leaving the remaining budget for the tier that actually answers.
+
+<svg viewBox="0 0 800 250" role="img" aria-label="A stacked timeline showing how a two-second reader budget is spent when the primary tier is dead: a one-second connect timeout against the primary, then a fast connect and render at the secondary, totalling under two seconds. Below it, a second timeline shows a sixty-second connect timeout consuming the entire budget so the reader times out before the healthy secondary is ever tried." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Spending a two-second failover budget</title>
+  <desc>Two horizontal time bars. The first, labelled tuned, spends one second failing to connect to the dead primary and 0.4 seconds serving from the secondary, finishing inside the budget line at two seconds. The second, labelled untuned, spends the whole bar on a single long connect timeout and never reaches the secondary.</desc>
+  <rect x="0" y="0" width="800" height="250" fill="var(--surface,#fff)"/>
+  <line x1="620" y1="34" x2="620" y2="214" stroke="currentColor" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.55"/>
+  <text x="620" y="26" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">2s reader budget</text>
+  <text x="16" y="66" font-size="12" font-weight="700" fill="currentColor">Tuned</text>
+  <rect x="16" y="76" width="290" height="44" rx="6" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="16" y="76" width="290" height="44" rx="6" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="161" y="94" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">primary: connect fails</text>
+  <text x="161" y="111" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">proxy_connect_timeout 1s</text>
+  <rect x="310" y="76" width="176" height="44" rx="6" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="398" y="94" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">secondary answers</text>
+  <text x="398" y="111" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">render ~0.4s</text>
+  <text x="500" y="103" font-size="11.5" font-weight="600" fill="currentColor">tile delivered</text>
+  <text x="16" y="160" font-size="12" font-weight="700" fill="currentColor">Untuned</text>
+  <rect x="16" y="170" width="700" height="44" rx="6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="366" y="188" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">primary: connect still pending</text>
+  <text x="366" y="205" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">proxy_connect_timeout 60s — the secondary is never tried</text>
+  <text x="640" y="240" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">reader has already abandoned the map</text>
+</svg>
+
+The same arithmetic decides `proxy_next_upstream_tries`. Allowing unlimited retries means the budget is bounded only by the number of peers, so a three-peer upstream group with a two-second per-peer cost can hand a reader a six-second tile. Cap the tries at two and let the circuit breaker — not the request — carry the memory of which backend is unhealthy. That is the division of labour the whole design depends on: the request path stays fast and forgetful, and the breaker stays slow and stateful.
+
 ## Security and Tenant Isolation During Failover
 
 The most dangerous failure mode is not an outage — it is a fallback path that silently bypasses access control. When the routing layer reroutes a request, it must carry the same authentication context, security headers, and tenant scoping that the primary path enforced. A fallback route that strips the `Authorization` header, drops the tenant identifier, or exposes an internal render endpoint to public ingress turns a resilience feature into a data-leak vector, particularly in multi-tenant deployments where one tenant's cache must never serve another tenant's tiles.
@@ -198,6 +229,66 @@ proxy_cache_key "$tenant_id$scheme$request_method$host$uri$is_args$args";
 ```
 
 This boundary holds even during failover: every tier receives `X-Tenant-Id` and a forwarded `Authorization` header, so a request that drops from the edge cache to the live renderer is authorized identically. For multi-tenant role modelling and the agency-team workflows that issue these tokens, follow [Implementing RBAC for Multi-Tenant GIS Portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/).
+
+## Rehearsing Failover Before an Incident Needs It
+
+A fallback chain that has never been exercised is a hypothesis. The failure modes that actually bite are not "the primary is down" — that path is the one everyone tests — but the partial degradations where a backend stays up and answers wrongly: a renderer returning HTTP 200 with a zero-byte body, a cache serving tiles for the wrong zoom origin, an expired upstream certificate that makes every probe fail at once. None of these are visible from a status page, and all of them are cheap to stage deliberately.
+
+Run the rehearsal as a scheduled exercise against staging with production-shaped traffic, and script it so the result is a diff rather than an opinion. A useful sequence drains one tier at a time and asserts a specific, falsifiable outcome at each step, so a regression in the routing config shows up as a failed assertion rather than as a surprise during the next real outage.
+
+<svg viewBox="0 0 830 246" role="img" aria-label="A four-stage failover rehearsal. Stage one drains the primary tier and asserts that the fallback rate rises to one hundred percent with no error responses. Stage two injects zero-byte 200 responses and asserts that the content-length probe rejects the backend. Stage three expires the upstream certificate and asserts that the alert fires before the cold tier saturates. Stage four restores the primary and asserts that traffic returns only after the recovery probes pass." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:830px;display:block;margin:1.5rem auto;">
+  <title>A four-stage failover rehearsal, each stage with a falsifiable assertion</title>
+  <desc>Four stages in sequence — drain, corrupt, expire, restore — each drawn as a card holding the injected fault above and the assertion that must hold below.</desc>
+  <defs>
+    <marker id="frr-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto">
+      <polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="830" height="246" fill="var(--surface,#fff)"/>
+  <text x="16" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.8">INJECTED FAULT</text>
+  <text x="16" y="150" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.8">ASSERTION THAT MUST HOLD</text>
+  <rect x="16" y="36" width="182" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="16" y="36" width="182" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="107" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">1 · Drain primary</text>
+  <text x="107" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">stop the edge cache</text>
+  <text x="107" y="100" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">peers cleanly</text>
+  <rect x="16" y="160" width="182" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.45"/>
+  <text x="107" y="184" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">fallback rate → 100%</text>
+  <text x="107" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">client 5xx count → 0</text>
+  <rect x="222" y="36" width="182" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="222" y="36" width="182" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="313" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">2 · Corrupt output</text>
+  <text x="313" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">return 200 with a</text>
+  <text x="313" y="100" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">zero-byte body</text>
+  <rect x="222" y="160" width="182" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.45"/>
+  <text x="313" y="184" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">probe rejects the peer</text>
+  <text x="313" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">on body length, not status</text>
+  <rect x="428" y="36" width="182" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="428" y="36" width="182" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="519" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">3 · Expire the cert</text>
+  <text x="519" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">every tier fails its</text>
+  <text x="519" y="100" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">probe at once</text>
+  <rect x="428" y="160" width="182" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.45"/>
+  <text x="519" y="184" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">alert fires before the</text>
+  <text x="519" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">cold tier saturates</text>
+  <rect x="634" y="36" width="182" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="634" y="36" width="182" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="725" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">4 · Restore</text>
+  <text x="725" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">bring the primary</text>
+  <text x="725" y="100" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">back healthy</text>
+  <rect x="634" y="160" width="182" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.45"/>
+  <text x="725" y="184" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">traffic returns only after</text>
+  <text x="725" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the rise threshold is met</text>
+  <line x1="200" y1="79" x2="220" y2="79" stroke="currentColor" stroke-width="1.7" marker-end="url(#frr-a)" opacity="0.6"/>
+  <line x1="406" y1="79" x2="426" y2="79" stroke="currentColor" stroke-width="1.7" marker-end="url(#frr-a)" opacity="0.6"/>
+  <line x1="612" y1="79" x2="632" y2="79" stroke="currentColor" stroke-width="1.7" marker-end="url(#frr-a)" opacity="0.6"/>
+  <line x1="107" y1="126" x2="107" y2="156" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#frr-a)" opacity="0.5"/>
+  <line x1="313" y1="126" x2="313" y2="156" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#frr-a)" opacity="0.5"/>
+  <line x1="519" y1="126" x2="519" y2="156" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#frr-a)" opacity="0.5"/>
+  <line x1="725" y1="126" x2="725" y2="156" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#frr-a)" opacity="0.5"/>
+</svg>
+
+Stage four is the one most often skipped and the one that most often fails. Recovery is asymmetric with failure: a backend that has just restarted has an empty cache and a cold JIT, so admitting it back at full weight sends it a traffic level it cannot serve and trips the breaker again, producing the flapping that makes failover look unreliable. Ramp the recovered tier — a low initial weight raised over a few minutes, or a `slow_start` on the peer — and treat the ramp as part of the routing configuration, reviewed and version-controlled with everything else described in the [environment parity in geospatial CI pipelines](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/environment-parity-in-geospatial-ci-pipelines/) guide.
 
 ## CI/CD Integration and Drift Detection
 

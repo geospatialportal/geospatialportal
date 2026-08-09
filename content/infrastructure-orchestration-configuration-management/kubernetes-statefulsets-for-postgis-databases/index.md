@@ -17,6 +17,7 @@ The topology below shows the StatefulSet's stable identities: an ordinal primary
 <svg viewBox="0 0 940 410" role="img" aria-label="PostGIS StatefulSet topology: an ordinal-0 primary writer and two replicas under a headless service, each pod bound to its own persistent volume claim, with writes routed to the primary and reads to the replicas" xmlns="http://www.w3.org/2000/svg" style="max-width:940px;width:100%;height:auto;font-family:inherit">
   <title>Stable StatefulSet identities, read/write split, and per-ordinal PVC binding</title>
   <desc>An application or OGC service tier sends writes to postgis-0, the primary writer, and reads to the two replicas postgis-1 and postgis-2. All three pods live inside one StatefulSet exposed by a headless service, giving each a stable ordinal identity. The primary streams its write-ahead log to both replicas. Each pod is bound one-to-one to its own persistent volume claim — data-postgis-0, data-postgis-1, and data-postgis-2 — which is never reassigned to another ordinal.</desc>
+  <rect x="0" y="0" width="940" height="410" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-ss-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-ss-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -199,6 +200,7 @@ The `init.sh` mounted from the `postgis-bootstrap` ConfigMap is what makes the s
 <svg viewBox="0 0 760 540" role="img" aria-label="OrderedReady boot sequence: postgis-0 runs its init-container schema bootstrap, passes its readiness probe to become the primary writer, and only then does each replica ordinal start in turn and stream the write-ahead log" xmlns="http://www.w3.org/2000/svg" style="max-width:760px;width:100%;height:auto;font-family:inherit">
   <title>OrderedReady startup barrier from primary bootstrap to replica WAL streaming</title>
   <desc>The StatefulSet boots one ordinal at a time. First postgis-0 runs its bootstrap-schema init container, creating the PostGIS extension and applying migrations, then its main container starts. Next postgis-0 must pass the pg_isready readiness probe to be marked Ready as the primary writer. The OrderedReady policy forms a barrier: postgis-1 is not created until postgis-0 is Ready, after which it streams the write-ahead log from the primary and becomes Ready. A second barrier holds postgis-2 until postgis-1 is Ready, then it joins and streams WAL, completing the replica fleet that serves reads.</desc>
+  <rect x="0" y="0" width="760" height="540" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-seq-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-seq-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -283,6 +285,42 @@ kubectl exec postgis-0 -n geoportal -- pg_rewind \
 ```
 
 In production this sequence is automated by a Kubernetes-aware operator — Patroni, CloudNativePG, or Stolon — that holds a distributed lock so only one promotion can win, watches the replica WAL positions to pick the least-lagged candidate, and rewrites the writer endpoint atomically. The operator does not replace the `StatefulSet`; it consumes the stable ordinal DNS the controller provides and adds the consensus layer the controller deliberately leaves out. The `topologySpreadConstraints` in the manifest are what make this worthwhile: with ordinals pinned across availability zones, the loss of a single zone leaves a healthy, caught-up replica in another zone ready to take writes.
+
+## What the Orchestrator Cannot Decide For You
+
+A StatefulSet gives a database stable identity, ordered rollout, and durable volumes. It does not give it a correct answer to the two questions that actually decide whether a failover is safe, and both are policy questions that the platform will happily let you leave unanswered until the night they matter.
+
+The first is how much data loss is acceptable. Asynchronous replication acknowledges a write as soon as the primary has it, so a promotion after a sudden primary loss silently discards whatever had not yet reached the replica — usually milliseconds of writes, occasionally much more if the replica was lagging. Synchronous replication removes that window at the cost of making every write wait for a second node, which for a spatial workload with bulk loads is a substantial and permanent slowdown. There is no configuration that avoids the trade; there is only a decision about which side to be wrong on, and it differs per portal: a cadastral register and a sensor archive should not answer it the same way.
+
+The second is who is allowed to promote. Automatic promotion recovers quickly and can, under a network partition, promote a replica while the original primary is still accepting writes — two primaries, divergent histories, and a manual reconciliation that nobody has practised. Manual promotion cannot split the brain and costs however long it takes a human to be found and to be sure.
+
+<svg viewBox="0 0 800 232" role="img" aria-label="Two policy axes for a database under an orchestrator. The replication axis runs from asynchronous, which is fast but can lose recent writes, to synchronous, which loses nothing but slows every write. The promotion axis runs from automatic, which recovers fast but risks two primaries during a partition, to manual, which cannot split the brain but recovers only as fast as a human responds. The diagram places four combinations and names the portal each one suits." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Replication mode against promotion authority</title>
+  <desc>A two-by-two arrangement of replication mode and promotion authority, with the workload each quadrant suits and the risk it accepts.</desc>
+  <rect x="0" y="0" width="800" height="232" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PROMOTION &#8595;   REPLICATION &#8594;</text>
+  <text x="300" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">ASYNCHRONOUS</text>
+  <text x="560" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SYNCHRONOUS</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="44" width="768" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="24" y="72" font-size="12" font-weight="700" fill="currentColor">Automatic</text>
+  <text x="24" y="92" font-size="10.5" fill="currentColor" opacity="0.8">fast recovery</text>
+  <text x="300" y="72" font-size="11" fill="currentColor" opacity="0.88">fastest recovery, accepts write loss</text>
+  <text x="300" y="92" font-size="11" fill="currentColor" opacity="0.78">suits: tiles, derived layers, analytics copies</text>
+  <text x="300" y="112" font-size="11" fill="currentColor" opacity="0.78">risk: split brain under a partition</text>
+  <text x="560" y="72" font-size="11" fill="currentColor" opacity="0.88">no write loss, slower writes</text>
+  <text x="560" y="92" font-size="11" fill="currentColor" opacity="0.78">suits: editing portals that must stay online</text>
+  <text x="560" y="112" font-size="11" fill="currentColor" opacity="0.78">needs: a real fencing mechanism</text>
+  <rect x="16" y="138" width="768" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="24" y="166" font-size="12" font-weight="700" fill="currentColor">Manual</text>
+  <text x="24" y="186" font-size="10.5" fill="currentColor" opacity="0.8">human decides</text>
+  <text x="300" y="166" font-size="11" fill="currentColor" opacity="0.88">simple, slow, occasionally lossy</text>
+  <text x="300" y="186" font-size="11" fill="currentColor" opacity="0.78">suits: small portals with a maintenance window</text>
+  <text x="560" y="166" font-size="11" fill="currentColor" opacity="0.88">safest, and the slowest to recover</text>
+  <text x="560" y="186" font-size="11" fill="currentColor" opacity="0.78">suits: registers of record, statutory data</text>
+</svg>
+
+Write both answers down in the repository next to the manifests, because they are the two facts an engineer needs at three in the morning and the two that are hardest to infer from a running cluster. And whichever quadrant is chosen, rehearse a promotion on a normal working day: the procedure is short, the surprises are always in the surrounding parts — the connection string that pointed at a pod name, the pooler that cached a stale primary, the application that reconnects only on restart — and none of those appear in the database's own documentation.
 
 ## CI/CD Integration: Gating the Rollout
 

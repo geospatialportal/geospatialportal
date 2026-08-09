@@ -2,6 +2,52 @@
 (function () {
   "use strict";
 
+  /* ---- Light/dark theme toggle ----
+     The inline head script has already pinned data-theme before first paint;
+     this only labels the control and handles the switch. An untouched choice
+     keeps following the OS preference. */
+  function initTheme() {
+    var btn = document.querySelector("[data-theme-toggle]");
+    var root = document.documentElement;
+    var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+    function stored() {
+      try {
+        var v = localStorage.getItem("theme");
+        return v === "dark" || v === "light" ? v : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    function current() {
+      return root.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    }
+    function apply(theme) {
+      root.setAttribute("data-theme", theme);
+      if (!btn) return;
+      var dark = theme === "dark";
+      btn.setAttribute("aria-pressed", String(dark));
+      btn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    }
+
+    apply(current());
+    if (media && media.addEventListener) {
+      media.addEventListener("change", function (e) {
+        if (!stored()) apply(e.matches ? "dark" : "light");
+      });
+    }
+    if (!btn) return;
+    btn.addEventListener("click", function () {
+      var next = current() === "dark" ? "light" : "dark";
+      apply(next);
+      try {
+        localStorage.setItem("theme", next);
+      } catch (e) {
+        /* storage may be unavailable */
+      }
+    });
+  }
+
   /* ---- Mobile navigation toggle ---- */
   function initNav() {
     var toggle = document.querySelector(".nav-toggle");
@@ -119,11 +165,19 @@
       if (!prose) return;
       var headings = prose.querySelectorAll("h2, h3");
       headings.forEach(function (heading) {
-        if (!/^(faq|frequently asked questions)\.?$/i.test(heading.textContent.trim())) return;
+        // The heading carries a trailing "#" permalink anchor; ignore it when
+        // matching, or every FAQ section reads as "FAQ#" and is never converted.
+        var label = "";
+        heading.childNodes.forEach(function (node) {
+          if (node.nodeType === 1 && node.classList.contains("heading-anchor")) return;
+          label += node.textContent || "";
+        });
+        if (!/^(faq|frequently asked questions)\.?$/i.test(label.trim())) return;
         var baseRank = rank(heading.tagName);
         var qRank = baseRank + 1;
         var container = document.createElement("div");
-        container.className = "faq";
+        // "faq-accordion" is the class the shared FAQ gate looks for; "faq" carries the styling.
+        container.className = "faq faq-accordion";
         heading.parentNode.insertBefore(container, heading.nextSibling);
 
         var node = container.nextSibling;
@@ -135,7 +189,15 @@
             current = document.createElement("details");
             current.className = "faq-item";
             var summary = document.createElement("summary");
-            summary.innerHTML = node.innerHTML;
+            // The summary is a flex row, so the whole question must be ONE flex
+            // item: wrap it in a span, and drop the heading's permalink anchor.
+            var qText = document.createElement("span");
+            qText.className = "faq-question";
+            Array.prototype.forEach.call(node.childNodes, function (child) {
+              if (child.nodeType === 1 && child.classList.contains("heading-anchor")) return;
+              qText.appendChild(child.cloneNode(true));
+            });
+            summary.appendChild(qText);
             current.appendChild(summary);
             container.appendChild(current);
             node.parentNode.removeChild(node);
@@ -167,6 +229,7 @@
   }
 
   ready(function () {
+    initTheme();
     initNav();
     initCopyButtons();
     initTaskLists();

@@ -30,8 +30,24 @@
 
     {#- PWA + icons (all self-hosted) -#}
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="{{ site.themeColor }}" />
-    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="{{ site.themeColor }}" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1219" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
+
+    {#- No-flash theme resolution: pin an explicit data-theme before first paint,
+        from the stored choice if there is one, else the OS preference. -#}
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("theme");
+          var theme = stored === "dark" || stored === "light" ? stored
+            : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+          document.documentElement.setAttribute("data-theme", theme);
+        } catch (e) {
+          /* private mode / storage disabled — the CSS media query still applies */
+        }
+      })();
+    </script>
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/icon-32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/assets/icons/icon-16.png" />

@@ -16,9 +16,10 @@ This discoverability surface sits alongside two companion guides in the same pro
 
 The end-to-end pipeline below shows how records move from upstream providers through validation and normalization into the searchable catalog, with invalid records diverted rather than halting the stream.
 
-<svg viewBox="0 0 1040 280" role="img" aria-label="End-to-end metadata ingestion pipeline from upstream providers through harvest, schema validation, normalization, indexing and version sync, with invalid records diverted to a dead-letter queue" xmlns="http://www.w3.org/2000/svg" style="max-width:1040px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="14 74 1012 192" role="img" aria-label="End-to-end metadata ingestion pipeline from upstream providers through harvest, schema validation, normalization, indexing and version sync, with invalid records diverted to a dead-letter queue" xmlns="http://www.w3.org/2000/svg" style="max-width:1012px;width:100%;height:auto;font-family:inherit">
   <title>End-to-end catalog ingestion pipeline</title>
   <desc>Records flow left to right: upstream OAI-PMH and CSW providers feed harvest workers, which emit raw records into schema validation. Valid records are normalized to the internal schema, bulk-indexed, written to the catalog store and search index, then version-synced into an audit log. Records that fail validation are diverted downward to a dead-letter queue with an alert instead of halting the stream.</desc>
+  <rect x="14" y="74" width="1012" height="192" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-cat-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-cat-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -125,6 +126,7 @@ Secrets — upstream API tokens, broker credentials, index write keys — are in
 <svg viewBox="0 0 820 580" role="img" aria-label="Three catalog trust zones: an egress-only harvest zone, a restricted internal zone with transform, index and sync services communicating over mutual TLS, and a public search API zone behind TLS termination, separated by NetworkPolicy boundaries" xmlns="http://www.w3.org/2000/svg" style="max-width:820px;width:100%;height:auto;font-family:inherit">
   <title>Catalog trust zones and NetworkPolicy boundaries</title>
   <desc>Untrusted upstream providers sit outside the Kubernetes cluster. The egress-only harvest zone allows no inbound traffic; harvest workers may only dial upstream HTTPS on 443 and the broker on 9092. A NetworkPolicy boundary admits harvest-to-broker traffic only into the restricted internal zone, where the broker feeds transform, index and sync services that communicate over mutual TLS and write to the catalog and search index. A second NetworkPolicy boundary lets the public search API read the index read-only; end users reach that API only through an edge proxy that terminates TLS.</desc>
+  <rect x="0" y="0" width="820" height="580" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-tz-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-tz-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -275,6 +277,45 @@ sources:
 ```
 
 Drift detection runs on a schedule and on every merge: the GitOps controller diffs live cluster state against the rendered manifests and either auto-corrects or raises an alert when a hand-edit has crept in — a `kubectl edit` to bump an index replica count, for example, is reverted on the next reconcile unless it is also committed. Index templates and analyzer settings are version-controlled the same way, so a mapping change is reviewable and reversible rather than a one-way live mutation. The principle is identical to the rest of the program: that cluster is expected to converge on the commit without manual intervention, and any divergence is a defect to be surfaced, not a state to be tolerated.
+
+## Provenance: Knowing Where Every Record Came From
+
+An aggregating catalogue is a claim about other people's data, and the claim is only defensible if each record carries its origin. Without provenance a catalogue becomes an undifferentiated pile: nobody can tell which records came from an authoritative registry and which from a departmental spreadsheet uploaded once in 2019, which can be refreshed automatically and which would be lost forever if deleted, or which upstream to notify when a record is wrong. Every operational question about a harvested catalogue eventually reduces to a provenance question.
+
+Four fields carry almost all of the weight, and they cost nothing to record at ingestion time while being effectively impossible to reconstruct later. The source identifier says which upstream system produced the record. The source-native identifier says what it is called there, which is what makes an update an update rather than a duplicate. The retrieval timestamp says when this version was seen, which is what makes staleness measurable. And the transformation version says which mapping rules produced the stored form, which is what makes a re-map reproducible when the rules change.
+
+<svg viewBox="0 0 800 254" role="img" aria-label="Four provenance fields recorded at ingestion and the operational question each one answers. Source identifier answers who is authoritative and who to notify. Source-native identifier answers whether an incoming record is an update or a new record. Retrieval timestamp answers how stale the record is and whether the upstream has stopped responding. Transformation version answers which mapping rules produced the stored form and what must be re-mapped when they change." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Four provenance fields and the question each answers</title>
+  <desc>Four rows pairing a recorded field with the operational question it answers and what becomes impossible if it was never captured.</desc>
+  <rect x="0" y="0" width="800" height="254" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">RECORDED AT INGESTION</text>
+  <text x="300" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">ANSWERS</text>
+  <text x="580" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">WITHOUT IT</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="66" font-size="12" font-weight="700" fill="currentColor">source identifier</text>
+  <text x="20" y="84" font-size="10.5" fill="currentColor" opacity="0.8">which upstream</text>
+  <text x="300" y="74" font-size="11" fill="currentColor" opacity="0.88">who is authoritative; who to tell when it is wrong</text>
+  <text x="580" y="74" font-size="11" fill="currentColor" opacity="0.88">corrections go nowhere</text>
+  <rect x="16" y="100" width="768" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">source-native id</text>
+  <text x="20" y="142" font-size="10.5" fill="currentColor" opacity="0.8">its name upstream</text>
+  <text x="300" y="132" font-size="11" fill="currentColor" opacity="0.88">is this an update, or a new record?</text>
+  <text x="580" y="132" font-size="11" fill="currentColor" opacity="0.88">every harvest duplicates</text>
+  <rect x="16" y="158" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="182" font-size="12" font-weight="700" fill="currentColor">retrieval timestamp</text>
+  <text x="20" y="200" font-size="10.5" fill="currentColor" opacity="0.8">when it was seen</text>
+  <text x="300" y="190" font-size="11" fill="currentColor" opacity="0.88">how stale is this; has the upstream gone quiet?</text>
+  <text x="580" y="190" font-size="11" fill="currentColor" opacity="0.88">staleness is unmeasurable</text>
+  <rect x="16" y="216" width="768" height="34" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="238" font-size="12" font-weight="700" fill="currentColor">transformation version</text>
+  <text x="300" y="238" font-size="11" fill="currentColor" opacity="0.88">which rules produced this stored form?</text>
+  <text x="580" y="238" font-size="11" fill="currentColor" opacity="0.88">re-mapping is guesswork</text>
+</svg>
+
+The fourth field is the one most catalogues omit and the one that converts a mapping change from a migration into a routine operation. When a crosswalk is corrected — a field that was mapped to the wrong element, a date format that was parsed incorrectly — the question is which stored records were produced by the old rules. With a transformation version stamped on each record that is a query; without it, the only safe answer is to re-harvest everything from every upstream, which for a large aggregating catalogue means days of work and a fresh set of load complaints from the sources.
+
+Two practices make provenance genuinely load-bearing rather than decorative. Keep the raw upstream payload alongside the transformed record, at least for a retention window, so a re-map does not require going back to a source that may be slow, rate-limited, or gone. And expose the source and retrieval timestamp in the catalogue's own interface, not only in its database — a user deciding whether to rely on a dataset is asking a provenance question, and answering it in the record they are already looking at is both cheaper and more honest than asking them to trust the aggregation.
 
 ## Operational Troubleshooting
 

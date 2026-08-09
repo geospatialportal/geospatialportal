@@ -29,6 +29,7 @@ The flow below traces a single claim from the directory group where it originate
 <svg viewBox="0 0 900 400" role="img" aria-label="Data flow of a group claim from an identity provider group, into the groups claim of a signed token, through the GeoNode OIDC login handler that maps groups to Django groups and prunes stale membership, ending at enforced layer access control" xmlns="http://www.w3.org/2000/svg" style="max-width:900px;width:100%;height:auto;font-family:inherit">
   <title>From directory group to enforced GeoNode layer permission via the groups claim</title>
   <desc>Left to right. A user belongs to directory groups in the identity provider. A group-membership mapper writes those names into the groups claim of a signed ID token. The token travels to GeoNode, whose OIDC login handler reads the groups claim. The handler maps each claim value to a Django group, creates the user if new, and prunes any Django group membership no longer present in the claim so the provider stays authoritative. The resulting Django group membership drives GeoNode role and permission assignment, which is finally enforced at the per-layer access-control list on every OGC request.</desc>
+  <rect x="0" y="0" width="900" height="400" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-grp-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-grp-b" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -192,6 +193,33 @@ for ds in Dataset.objects.filter(group__isnull=False):
 
 Because permissions attach to the group rather than the individual, the whole chain stays maintainable: the directory decides membership, the login handler reconciles it, and the ACL enforces it on every WMS, WFS, and CSW request. Fitting these roles into a tenant-scoped model is the subject of [How to Configure GeoNode User Roles for Agency Teams](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/how-to-configure-geonode-user-roles-for-agency-teams/).
 
+## Deciding what the directory is allowed to control
+
+A group mapping is a delegation: it hands part of the portal's authorisation model to whoever administers the directory. That is usually correct — the directory is where joiners and leavers are already processed — but it is only safe when the boundary is explicit. Without one, a directory administrator who creates a group for an unrelated purpose can grant portal permissions by accident, and a portal administrator can grant permissions that the next login silently removes.
+
+<svg viewBox="0 0 790 240" role="img" aria-label="Three categories of portal group. Directory-managed groups are created and revoked only by the claim mapping. Portal-managed groups are never touched by the mapping. Reserved groups such as superusers can never be granted by a claim at all. Each category is shown with who may add a member, who may remove one, and what happens on the next login." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Which groups the claim mapping owns, and which it must never touch</title>
+  <desc>Three bands: directory-managed, portal-managed, and reserved, each stating who may add and remove members and what the next login does to that membership.</desc>
+  <rect x="0" y="0" width="790" height="240" fill="var(--surface,#fff)"/>
+  <rect x="14" y="20" width="762" height="66" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="20" width="762" height="66" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="30" y="44" font-size="12.5" font-weight="700" fill="currentColor">Directory-managed</text>
+  <text x="30" y="64" font-size="11" fill="currentColor" opacity="0.85">gis-editors, gis-viewers, agency-* — named by an agreed prefix</text>
+  <text x="30" y="80" font-size="11" fill="currentColor" opacity="0.85">added and removed only by the claim; the next login is authoritative</text>
+  <text x="600" y="56" font-size="11" font-weight="600" fill="currentColor">pruned on login</text>
+  <rect x="14" y="96" width="762" height="66" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="30" y="120" font-size="12.5" font-weight="700" fill="currentColor">Portal-managed</text>
+  <text x="30" y="140" font-size="11" fill="currentColor" opacity="0.85">project teams, temporary review groups, per-dataset stewardship</text>
+  <text x="30" y="156" font-size="11" fill="currentColor" opacity="0.85">granted in the portal; the mapping must not see or remove them</text>
+  <text x="600" y="132" font-size="11" font-weight="600" fill="currentColor">untouched on login</text>
+  <rect x="14" y="172" width="762" height="56" rx="8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="30" y="196" font-size="12.5" font-weight="700" fill="currentColor">Reserved</text>
+  <text x="30" y="216" font-size="11" fill="currentColor" opacity="0.85">superuser, staff, anything that can change the mapping itself</text>
+  <text x="600" y="204" font-size="11" font-weight="600" fill="currentColor">never claimable</text>
+</svg>
+
+The third band matters most and is the cheapest to enforce: keep an explicit deny list so that no directory group, however named, can ever map to portal administration. Otherwise the mapping becomes a privilege-escalation path that runs through a system with different administrators and a different change process — creating a group called `superuser` in the directory should be a harmless mistake, not a way to take over the portal.
+
 ## Verification
 
 Decode a real token, confirm the claim, then check the resulting role assignment inside GeoNode.
@@ -228,6 +256,43 @@ print(get_perms(g, Dataset.objects.first().resourcebase_ptr))
 ```
 
 A `groups` array in step 1, the mapped `['editors']` membership in step 2, and the expected permission list in step 3 confirm the claim propagated all the way to the ACL. Remove a test user from the directory group and log in again to confirm the prune revokes the role.
+
+## Rollout without locking anyone out
+
+Turning the mapping on is the risky moment, because the first login after deployment applies the pruning logic to real accounts. If the claim is missing, misspelled, or scoped so it is only present for some users, the mapping will faithfully conclude those users belong to no groups and remove the memberships they had. The portal will not error — it will quietly downgrade people, and the reports will arrive one at a time over the following days as each person next logs in.
+
+Roll out in three passes with a switch between them. First run in observation mode: compute the mapping on every login, log the difference between current and intended membership, and change nothing. Leave it there long enough to cover the least-frequent logins — a weekly reporting user is exactly the account whose claim turns out to be missing. Second, enable additive mode: grant what the claim implies but never remove. Third, enable pruning, once the observation log has been empty of surprises for a full cycle.
+
+<svg viewBox="0 0 800 216" role="img" aria-label="A three-stage rollout of claim-based group mapping. Observation mode logs the difference between actual and intended membership without changing anything. Additive mode grants memberships implied by the claim but removes none. Enforcing mode both grants and prunes. Each stage lists the exit condition that must be met before advancing." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Three-stage rollout, with an exit condition for each stage</title>
+  <desc>Three stages left to right — observe, add only, enforce — each with what it does to memberships and the measurable condition for moving to the next.</desc>
+  <defs><marker id="rol-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="800" height="216" fill="var(--surface,#fff)"/>
+  <rect x="14" y="26" width="240" height="110" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="134" y="52" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">1 · Observe</text>
+  <text x="134" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">compute and log the diff</text>
+  <text x="134" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">change nothing</text>
+  <text x="134" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">exit: every active user has logged in once</text>
+  <rect x="278" y="26" width="240" height="110" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="278" y="26" width="240" height="110" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="398" y="52" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">2 · Add only</text>
+  <text x="398" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">grant what the claim implies</text>
+  <text x="398" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">never remove</text>
+  <text x="398" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">exit: diff log empty for a full cycle</text>
+  <rect x="542" y="26" width="244" height="110" rx="8" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <rect x="542" y="26" width="244" height="110" rx="8" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="664" y="52" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">3 · Enforce</text>
+  <text x="664" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">grant and prune managed groups</text>
+  <text x="664" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">portal-managed groups untouched</text>
+  <text x="664" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">keep the diff log — it is now the audit trail</text>
+  <line x1="256" y1="80" x2="274" y2="80" stroke="currentColor" stroke-width="1.7" marker-end="url(#rol-a)" opacity="0.6"/>
+  <line x1="520" y1="80" x2="538" y2="80" stroke="currentColor" stroke-width="1.7" marker-end="url(#rol-a)" opacity="0.6"/>
+  <text x="16" y="170" font-size="11.5" font-weight="700" fill="currentColor">The one-way door</text>
+  <text x="16" y="190" font-size="11" fill="currentColor" opacity="0.85">Stage 3 removes memberships that nobody recorded elsewhere. Export current membership before enabling it, so a bad</text>
+  <text x="16" y="208" font-size="11" fill="currentColor" opacity="0.85">claim mapping can be undone from data rather than from memory.</text>
+</svg>
+
+Keep a break-glass account outside the mapping entirely — a local portal administrator with a strong credential, excluded from pruning and monitored — because the failure mode this rollout protects against is precisely the one that would otherwise leave nobody able to fix it.
 
 ## Troubleshooting matrix
 

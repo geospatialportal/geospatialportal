@@ -19,6 +19,7 @@ The pipeline below shows where each collector runs, what it scrapes or tails fro
 <svg viewBox="0 0 960 470" role="img" aria-label="Telemetry pipeline for a geospatial portal: GeoServer, MapProxy, PostGIS, Celery, and a blackbox prober emit metrics and logs that Prometheus scrapes and Promtail tails, feeding Loki, Grafana dashboards, and Alertmanager routing to on-call" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>Metrics, logs, and probe signals converging on Prometheus, Loki, Grafana, and Alertmanager</title>
   <desc>On the left, five geospatial components emit telemetry: GeoServer exposes JVM and request metrics through a JMX exporter, MapProxy reports cache hit ratios, PostGIS exports connection and slow-query stats, Celery emits queue depth metrics and structured JSON logs, and a blackbox exporter probes public OGC endpoints. In the middle, Prometheus scrapes all metrics endpoints on an interval while Promtail tails Celery and component logs into Loki. On the right, Grafana reads from both Prometheus and Loki to render dashboards, and Prometheus evaluates alerting rules that fan out through Alertmanager to on-call routes.</desc>
+  <rect x="0" y="0" width="960" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-mon-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-mon-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -126,6 +127,38 @@ groups:
 
 USE covers what RED cannot see. The PostGIS connection pool has a Utilization (active connections / `max_connections`), a Saturation (clients waiting for a free connection), and Errors (`too many connections` refusals). The Celery queue has Utilization (busy workers / total), Saturation (queue depth), and Errors (task failures). When a tile endpoint's RED Duration spikes, the USE metrics of the pool and queue beneath it are where the cause almost always shows.
 
+## Cardinality: the constraint that shapes every label decision
+
+Geospatial telemetry has an unusual failure mode, and teams meet it about three weeks after the first dashboard goes up. The obvious labels to attach to a tile metric — layer, zoom, x, y, tenant, format, CRS — are exactly the labels that destroy a time-series database, because every distinct combination is a separate series held in memory for as long as it is active. A single layer served across twelve zoom levels for forty tenants in two formats is already 960 series; adding tile coordinates makes it unbounded, and a metrics backend that was comfortable on Monday is out of memory on Friday with no change to the portal at all.
+
+<svg viewBox="0 0 800 250" role="img" aria-label="Label choices for tile metrics ranked by the number of time series each produces. Service and status are safe with a handful of series. Layer and zoom are useful and bounded in the hundreds. Tenant multiplies everything and should be capped or aggregated. Tile coordinates and full request paths are unbounded and must never be labels — they belong in logs or traces instead." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>What may be a metric label, and what belongs in logs instead</title>
+  <desc>Four bands of label cardinality from safe to forbidden, each with example labels, the rough series count, and where the excluded detail should live instead.</desc>
+  <rect x="0" y="0" width="800" height="250" fill="var(--surface,#fff)"/>
+  <rect x="16" y="22" width="768" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="44" font-size="12" font-weight="700" fill="currentColor">Safe</text>
+  <text x="130" y="44" font-size="11" fill="currentColor" opacity="0.88">service, method, status class, cache result</text>
+  <text x="560" y="44" font-size="11" fill="currentColor" opacity="0.88">tens of series</text>
+  <text x="130" y="62" font-size="10.5" fill="currentColor" opacity="0.78">bounded by the design of the system, not by traffic</text>
+  <rect x="16" y="80" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="28" y="102" font-size="12" font-weight="700" fill="currentColor">Useful</text>
+  <text x="130" y="102" font-size="11" fill="currentColor" opacity="0.88">layer, zoom band (not exact zoom), format</text>
+  <text x="560" y="102" font-size="11" fill="currentColor" opacity="0.88">hundreds of series</text>
+  <text x="130" y="120" font-size="10.5" fill="currentColor" opacity="0.78">group zooms into low, mid and deep rather than one label per level</text>
+  <rect x="16" y="138" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.15"/>
+  <text x="28" y="160" font-size="12" font-weight="700" fill="currentColor">Careful</text>
+  <text x="130" y="160" font-size="11" fill="currentColor" opacity="0.88">tenant — multiplies every other label</text>
+  <text x="560" y="160" font-size="11" fill="currentColor" opacity="0.88">thousands, and grows</text>
+  <text x="130" y="178" font-size="10.5" fill="currentColor" opacity="0.78">keep per-tenant series for the top N; bucket the rest as &#8220;other&#8221;</text>
+  <rect x="16" y="196" width="768" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="28" y="218" font-size="12" font-weight="700" fill="currentColor">Never</text>
+  <text x="130" y="218" font-size="11" fill="currentColor" opacity="0.88">tile x/y, full request path, user id, bbox</text>
+  <text x="560" y="218" font-size="11" fill="currentColor" opacity="0.88">unbounded</text>
+  <text x="130" y="236" font-size="10.5" fill="currentColor" opacity="0.78">these belong in structured logs and traces, joined by request id</text>
+</svg>
+
+The bottom row is not a loss of information — it is a relocation. The question "which tile was slow" is a log or trace question, answered by finding the request and reading its fields; the question "are deep-zoom tiles slower than shallow ones" is a metric question, answered by a zoom-band label with three values. Deciding which system answers which question before instrumenting is what keeps both affordable, and retrofitting the split after the metrics backend has fallen over is considerably more disruptive than choosing it up front.
+
 ## Dashboards and SLO Design
 
 Instrumentation without a target is just decoration. A service-level objective turns "is the portal fast?" into a measurable contract: for example, *99% of `GetMap` requests complete under 800ms over a rolling 30-day window*, and *the public WMS `GetCapabilities` endpoint is available 99.9% of the time*. The SLO defines an error budget — the 1% you are allowed to burn — and the alerting philosophy follows from it: page a human only when the budget is burning fast enough to be exhausted before the window closes, not on every transient blip.
@@ -133,6 +166,51 @@ Instrumentation without a target is just decoration. A service-level objective t
 Dashboards should be layered to match how an incident is actually worked. A top-level [Grafana](https://grafana.com/docs/grafana/latest/) overview shows one SLO-status tile and one RED row per public endpoint — the view an on-call engineer opens first. Component dashboards sit one layer down: a GeoServer JVM board, a MapProxy cache board, a PostGIS board, a Celery board, each carrying that component's USE metrics. The drill path is deliberate: SLO breach on the overview → the endpoint's RED row → the underlying component's USE board → the correlated logs in Loki. Building the boards in that order, rather than dumping every metric onto one wall of graphs, is what makes the pipeline usable at 3 a.m.
 
 Provision the dashboards and rules as code, not by clicking in the UI. Store Grafana dashboard JSON and Prometheus rule YAML in the same GitOps repository that reconciles the portal, so a monitoring change is reviewed, versioned, and rolled back like any other — the parity discipline described in [Environment Parity in Geospatial CI Pipelines](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/environment-parity-in-geospatial-ci-pipelines/) applies to the observability stack as much as to the portal.
+
+## Alerting on the user's experience, not the component's mood
+
+The most common alerting mistake in a portal is symmetrical to the cardinality mistake: alerting on everything that can be measured rather than on the small number of conditions that mean a person cannot do their work. A rule that fires when renderer CPU passes eighty percent will fire during every seeding run and every busy afternoon, and within a month it is muted. A rule that fires when the share of tile requests slower than one second exceeds a threshold for five minutes fires when the map is actually slow, which is rarely, and is therefore still trusted a year later.
+
+Anchor the alert set to a handful of user-visible statements and derive everything else from them. For a geospatial portal, four cover the ground: the map draws, the catalogue answers, published data is current, and edits are accepted. Each of those maps onto a measurable ratio with a window, and each has an obvious owner during an incident.
+
+<svg viewBox="0 0 800 244" role="img" aria-label="Four user-visible statements and the signal that proves each one. The map draws is measured by the share of tile requests completing under one second. The catalogue answers is measured by search request success and latency. Published data is current is measured by the age of the most recent successful harvest or publish. Edits are accepted is measured by the success rate of feature transactions. Each row gives the alert window and what a breach means for a user." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Four promises to users, and the signal that proves each</title>
+  <desc>Four rows, each pairing a plain-language promise with the ratio that measures it, the evaluation window, and the user-visible meaning of a breach.</desc>
+  <rect x="0" y="0" width="800" height="244" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PROMISE</text>
+  <text x="250" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SIGNAL</text>
+  <text x="560" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">A BREACH MEANS</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="70" font-size="12" font-weight="700" fill="currentColor">The map draws</text>
+  <text x="250" y="62" font-size="11" fill="currentColor" opacity="0.88">share of tiles served under 1s, 5-minute window</text>
+  <text x="250" y="80" font-size="10.5" fill="currentColor" opacity="0.78">across all tiers, measured at the edge</text>
+  <text x="560" y="70" font-size="11" fill="currentColor" opacity="0.88">blank or half-drawn viewports</text>
+  <rect x="16" y="96" width="768" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">The catalogue answers</text>
+  <text x="250" y="116" font-size="11" fill="currentColor" opacity="0.88">search success rate and p95 latency</text>
+  <text x="250" y="134" font-size="10.5" fill="currentColor" opacity="0.78">including the empty-result path</text>
+  <text x="560" y="124" font-size="11" fill="currentColor" opacity="0.88">nobody can find a dataset</text>
+  <rect x="16" y="150" width="768" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="178" font-size="12" font-weight="700" fill="currentColor">Data is current</text>
+  <text x="250" y="170" font-size="11" fill="currentColor" opacity="0.88">age of the last successful publish or harvest</text>
+  <text x="250" y="188" font-size="10.5" fill="currentColor" opacity="0.78">per source, compared to its cadence</text>
+  <text x="560" y="178" font-size="11" fill="currentColor" opacity="0.88">confident decisions on stale data</text>
+  <rect x="16" y="204" width="768" height="34" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="226" font-size="12" font-weight="700" fill="currentColor">Edits are accepted</text>
+  <text x="250" y="226" font-size="11" fill="currentColor" opacity="0.88">feature transaction success rate</text>
+  <text x="560" y="226" font-size="11" fill="currentColor" opacity="0.88">field work is silently lost</text>
+</svg>
+
+The third row is the one most portals lack and the one that catches the quietest failures. A harvest that stops running, a publish job that fails on one source, a seeding pipeline that has not completed since a certificate expired — none of these change a latency graph or produce an error rate, because nothing is failing in the request path. What changes is the age of the newest record, and a rule comparing that age against each source's expected cadence turns an invisible, indefinite staleness into a page on the first missed cycle. Component-level alerts still have a place beneath these, but as diagnostic context during an incident rather than as the things that wake somebody up.
+
+## Retention: keeping enough history to answer seasonal questions
+
+Geospatial portals have seasons. Flood layers are consulted in winter, agricultural parcels around subsidy deadlines, election boundaries in the weeks before a poll, and wildfire perimeters in a window that moves with the climate. A metrics retention window of two weeks — a common default — cannot answer the question that capacity planning actually asks, which is "what did this look like the last time this season came round". The result is that every seasonal peak is met as a novelty, and the same emergency scaling conversation happens annually.
+
+Resolve this with tiered retention rather than by keeping everything at full resolution. High-resolution samples are needed only for incident debugging, where the useful window is hours to days. Downsampled series — a few key ratios at five-minute or hourly resolution — are what capacity planning needs, and they are cheap enough to keep for years. Choose the small set of series that deserve long retention deliberately: request rate per service, the four user-facing ratios above, cache hit ratio, and the saturation signal for each tier. Everything else can expire quickly without loss, because its job was to explain an incident that has since been resolved.
+
+Keep one more thing alongside the numbers: a short dated note for each significant event — a release, a seeding change, a new data source, an incident. A year later the series alone will show a step change with no explanation, and the note is what turns an anomaly into a known cause. It costs a line of text and it is the difference between history and a graph.
 
 ## Operational Troubleshooting
 

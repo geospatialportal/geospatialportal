@@ -24,9 +24,10 @@ It is a hands-on companion to [Monitoring and Observability for Geospatial Porta
 
 The pipeline below traces one task log line from the worker's stdout, through the node agent that labels it, into Loki, and onto a Grafana logs panel linked to the metrics view.
 
-<svg viewBox="0 0 910 290" role="img" aria-label="Celery log pipeline: a worker writes a structured JSON line to stdout, Promtail on the node tails and labels it by queue and worker, ships it to Loki, and Grafana queries Loki with LogQL to render a logs panel" xmlns="http://www.w3.org/2000/svg" style="max-width:910px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="4 74 882 140" role="img" aria-label="Celery log pipeline: a worker writes a structured JSON line to stdout, Promtail on the node tails and labels it by queue and worker, ships it to Loki, and Grafana queries Loki with LogQL to render a logs panel" xmlns="http://www.w3.org/2000/svg" style="max-width:882px;width:100%;height:auto;font-family:inherit">
   <title>Celery worker stdout through Promtail labelling into Loki and Grafana LogQL</title>
   <desc>A Celery worker emits a structured JSON log line to stdout carrying the task id, queue, duration, and status. Promtail, running as a DaemonSet on the node, tails the container log file, parses the JSON, and attaches queue and worker labels. It pushes the labelled stream to Loki, which indexes the labels and stores the line. Grafana queries Loki with LogQL to render a logs panel and to compute p95 task duration, linked to the same time window as the metrics dashboard.</desc>
+  <rect x="4" y="74" width="882" height="140" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-clk-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-clk-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -175,6 +176,37 @@ Add a **Logs** panel with the failure query as its target, and place it on the s
 }
 ```
 
+## Labels are the index, and the index must stay small
+
+Log aggregation systems that index by label share the cardinality constraint that metrics have, and ingestion pipelines are the workload most likely to violate it. The tempting labels are the ones that identify the unit of work — dataset id, record identifier, source URL, task id — and every one of them is unbounded. A harvest of fifty thousand records with a per-record label produces fifty thousand streams, each with a handful of lines, and the query that was supposed to find one failure instead times out reading metadata.
+
+The discipline is the same as for metrics but with a friendlier remedy: everything you cannot label, you can still put in the line. A structured log line carrying the dataset id as a field is fully searchable within a stream; it simply is not part of the index. So label by the things that are bounded and that you would use to narrow a search — queue, task name, worker, environment, severity — and put the identifiers in the payload.
+
+<svg viewBox="0 0 790 226" role="img" aria-label="A division between label keys and payload fields for ingestion logs. Bounded values such as queue, task name, worker and severity belong in labels. Unbounded values such as record identifier, source URL, dataset id and traceback text belong in the log line payload, where they remain searchable within a stream without expanding the index." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>What goes in the index and what goes in the line</title>
+  <desc>Two columns: index labels holding bounded values, and payload fields holding unbounded identifiers, with the rule for deciding between them.</desc>
+  <rect x="0" y="0" width="790" height="226" fill="var(--surface,#fff)"/>
+  <rect x="14" y="22" width="372" height="188" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="22" width="372" height="188" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="200" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Labels — the index</text>
+  <text x="200" y="68" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">bounded, and you would filter by them</text>
+  <text x="36" y="98" font-size="11.5" fill="currentColor" opacity="0.9">queue: harvest · index · publish</text>
+  <text x="36" y="122" font-size="11.5" fill="currentColor" opacity="0.9">task: the registered task name</text>
+  <text x="36" y="146" font-size="11.5" fill="currentColor" opacity="0.9">worker: pod or hostname</text>
+  <text x="36" y="170" font-size="11.5" fill="currentColor" opacity="0.9">env, severity, attempt bucket</text>
+  <text x="36" y="196" font-size="10.5" fill="currentColor" opacity="0.78">a few dozen streams in total</text>
+  <rect x="404" y="22" width="372" height="188" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.55"/>
+  <text x="590" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Payload — the line</text>
+  <text x="590" y="68" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">unbounded, still searchable in a stream</text>
+  <text x="426" y="98" font-size="11.5" fill="currentColor" opacity="0.9">record id, dataset id, source URL</text>
+  <text x="426" y="122" font-size="11.5" fill="currentColor" opacity="0.9">task id and correlation id</text>
+  <text x="426" y="146" font-size="11.5" fill="currentColor" opacity="0.9">exception type and traceback</text>
+  <text x="426" y="170" font-size="11.5" fill="currentColor" opacity="0.9">timings, counts, byte sizes</text>
+  <text x="426" y="196" font-size="10.5" fill="currentColor" opacity="0.78">one stream, millions of lines, fast to scan</text>
+</svg>
+
+Two practices make the payload half genuinely usable. Emit one line per task completion with all the fields on it rather than several partial lines, so a single match answers the whole question rather than requiring a join across lines. And carry a correlation id from whatever triggered the work — the harvest run, the publish request, the API call — through every task it spawns, because the interesting failure is rarely one task; it is one run in which fourteen tasks out of fifty thousand failed for two different reasons.
+
 ## Verification
 
 ```bash
@@ -195,6 +227,38 @@ curl -s -G "http://loki.monitoring.svc:3100/loki/api/v1/query_range" \
 ```
 
 A JSON line in step 1 and a `"status":"success"` with non-empty `data` in step 3 confirm the full path from worker to Loki. If the queue label is missing in step 3, the JSON pipeline stage failed to parse — check that the log line is valid JSON and not wrapped in extra text.
+
+## Retries make the log lie unless you record the attempt
+
+Ingestion pipelines retry, and retries turn a log into a misleading account of what happened. A task that failed twice and succeeded on the third attempt writes two error lines and one success line; counting error lines says the pipeline is failing, counting success lines says it is fine, and neither is the truth. The truth — one unit of work, eventually successful, after two transient failures — is only recoverable if the attempt number and the final outcome are recorded explicitly.
+
+<svg viewBox="0 0 780 220" role="img" aria-label="One unit of work producing three log lines across two failed attempts and one success. Counting error lines overstates failure, counting success lines hides the retries, and only a terminal outcome line records what actually happened. The diagram shows the three lines with attempt numbers and the single terminal record that summarises them." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Three log lines, one unit of work</title>
+  <desc>A timeline of one task with attempts one and two failing and attempt three succeeding, alongside the terminal record that states the outcome, the attempt count, and the reason for the earlier failures.</desc>
+  <defs><marker id="rt-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="780" height="220" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">One record, three lines</text>
+  <rect x="16" y="36" width="200" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.55"/>
+  <text x="116" y="58" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">attempt 1 · failed</text>
+  <text x="116" y="76" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">upstream timeout</text>
+  <line x1="218" y1="62" x2="238" y2="62" stroke="currentColor" stroke-width="1.6" marker-end="url(#rt-a)" opacity="0.6"/>
+  <rect x="242" y="36" width="200" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.55"/>
+  <text x="342" y="58" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">attempt 2 · failed</text>
+  <text x="342" y="76" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">same timeout</text>
+  <line x1="444" y1="62" x2="464" y2="62" stroke="currentColor" stroke-width="1.6" marker-end="url(#rt-a)" opacity="0.6"/>
+  <rect x="468" y="36" width="200" height="52" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="468" y="36" width="200" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.6"/>
+  <text x="568" y="58" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">attempt 3 · succeeded</text>
+  <text x="568" y="76" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">after backoff</text>
+  <line x1="342" y1="96" x2="342" y2="124" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#rt-a)" opacity="0.55"/>
+  <rect x="120" y="128" width="540" height="58" rx="8" fill="var(--accent,#0d9488)" opacity="0.09"/>
+  <rect x="120" y="128" width="540" height="58" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="390" y="152" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">terminal record: outcome=success · attempts=3 · last_error=timeout</text>
+  <text x="390" y="172" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">this is the line to count, alert on, and report — the attempt lines are for diagnosis</text>
+  <text x="390" y="208" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">count attempt lines and the pipeline looks broken; count success lines and the instability is invisible</text>
+</svg>
+
+Emit that terminal record from the task's success and failure handlers so it exists exactly once per unit of work, and build every dashboard and alert on it. The attempt lines remain valuable — a run where the retry rate tripled while the eventual success rate stayed at 100% is the early warning that an upstream is degrading — but they answer a different question and should live on a different panel. Keeping the two separated is what lets a report to a data owner say honestly that every record was ingested, while an engineer sees that it took twice the usual work.
 
 ## Troubleshooting matrix
 

@@ -35,6 +35,7 @@ A CSW server advertises one or more `outputSchema` values. Simple and federated 
 <svg viewBox="0 0 780 380" role="img" aria-label="Crosswalk mapping from ISO 19115 elements on the left to Dublin Core and OWS elements on the right, as projected into a flat csw:Record for a CSW GetRecords response." xmlns="http://www.w3.org/2000/svg" style="max-width:760px;width:100%;height:auto;font-family:inherit;display:block;margin:1.5rem auto">
   <title>ISO 19115 to Dublin Core crosswalk</title>
   <desc>A two-column mapping diagram. On the left are nested ISO 19139 elements: citation title, abstract, file identifier, keyword, geographic bounding box, and citation date. Arrows cross to the right column of Dublin Core and OWS targets: dc:title, dct:abstract, dc:identifier, dc:subject, ows:BoundingBox, and dc:date, all collected into a flat csw:Record. The keyword and bounding box arrows are highlighted to show many-to-one flattening.</desc>
+  <rect x="0" y="0" width="780" height="380" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-dc-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
   </defs>
@@ -202,6 +203,33 @@ role_priority = publication, revision, creation
 normalize_utc = true
 ```
 
+## Round-tripping is not a goal — knowing what you lost is
+
+It is tempting to judge a crosswalk by whether the mapped record can be converted back into the original. For a mapping from a rich standard to a simpler one, it cannot be, and pursuing that goal produces the worst kind of crosswalk: one that smuggles structure into free-text fields so it can be recovered later, at the cost of records that are unreadable to every client that does not know the encoding.
+
+<svg viewBox="0 0 780 208" role="img" aria-label="Two approaches to unmappable content. Encoding structure into free-text fields makes the record machine-recoverable but produces output that is unreadable to standard clients. Dropping the content and recording what was dropped in a mapping report keeps the output clean and makes the loss auditable. The second approach is preferred, with the original record retained as the recovery path." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Two ways to handle content the target vocabulary cannot hold</title>
+  <desc>Side-by-side comparison of smuggling structure into free text versus dropping it and recording the loss, with the consequence of each for standard clients and for auditability.</desc>
+  <rect x="0" y="0" width="780" height="208" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="368" height="166" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="198" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Encode it into free text</text>
+  <text x="198" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">structure survives, in a form only</text>
+  <text x="198" y="96" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">your own tooling understands</text>
+  <text x="198" y="126" font-size="11" text-anchor="middle" fill="currentColor" opacity="0.85">standard clients show the encoding</text>
+  <text x="198" y="144" font-size="11" text-anchor="middle" fill="currentColor" opacity="0.85">to users as if it were prose</text>
+  <text x="198" y="174" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">interoperability was the point of mapping</text>
+  <rect x="398" y="24" width="368" height="166" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="398" y="24" width="368" height="166" rx="9" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="582" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Drop it, and record the drop</text>
+  <text x="582" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the mapped record stays clean and</text>
+  <text x="582" y="96" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">valid for every client</text>
+  <text x="582" y="126" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">a mapping report names each element</text>
+  <text x="582" y="144" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">dropped, per record and per source</text>
+  <text x="582" y="174" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">recovery path: the retained original</text>
+</svg>
+
+Emit the mapping report as data rather than as log lines, keyed by record and element, and it becomes useful twice over: a curator can see which sources routinely carry content the crosswalk discards, and a future extension to the mapping has a ready-made list of what it would gain. Both of those are conversations worth having with the upstream, and neither is possible if the loss was silent.
+
 ## Verification
 
 Test the transform standalone before trusting the live endpoint, then confirm the served `csw:Record` over the wire.
@@ -223,6 +251,38 @@ curl -sS "https://catalog.example.org/csw?service=CSW&version=2.0.2&request=GetR
 ```
 
 Matching keyword counts, a non-empty `dc:title` and `dc:identifier`, and a populated `ows:BoundingBox` with EPSG:4326 corners together confirm the crosswalk is faithful and not silently lossy.
+
+## Dates are the field that breaks quietly
+
+Of all the elements a crosswalk touches, dates cause the most downstream trouble, because they look simple and are not. A rich record distinguishes creation, publication and revision; the simpler vocabulary usually has one date element, sometimes qualified. Choosing which one to map is a decision about what "the date of this dataset" means to a searcher, and different sources will have made that decision differently before you ever see their records.
+
+<svg viewBox="0 0 780 216" role="img" aria-label="Three date types in a rich record and what happens when they collapse into a single date element. Creation is when the data was made, publication is when it was released, and revision is when it was last changed. Mapping the wrong one makes sorting by date and filtering by recency misleading. The mitigation is to choose one consistently, qualify it if the vocabulary allows, and record the choice." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Three dates, one target element</title>
+  <desc>Creation, publication and revision dates compared by what each means to a searcher and the consequence of mapping it as the single date.</desc>
+  <rect x="0" y="0" width="780" height="216" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="136" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">creation</text>
+  <text x="136" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">when the data was made</text>
+  <text x="136" y="108" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">as the single date, a long-lived</text>
+  <text x="136" y="126" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">dataset looks permanently old</text>
+  <text x="136" y="158" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">buries maintained data</text>
+  <rect x="268" y="24" width="244" height="152" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="268" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="390" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">publication</text>
+  <text x="390" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">when it was released</text>
+  <text x="390" y="108" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">usually the closest match to</text>
+  <text x="390" y="126" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">what a searcher means</text>
+  <text x="390" y="158" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the sensible default</text>
+  <rect x="522" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="644" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">revision</text>
+  <text x="644" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">when it last changed</text>
+  <text x="644" y="108" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">a metadata typo fixed today</text>
+  <text x="644" y="126" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">makes old data look new</text>
+  <text x="644" y="158" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">inflates recency rankings</text>
+  <text x="390" y="202" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">Whichever is chosen, apply it consistently across sources and record the choice — a mixed rule makes date sorting meaningless</text>
+</svg>
+
+Partial dates are the second half of this problem: a record carrying only a year is common and entirely legitimate, and a crosswalk that pads it to the first of January produces a false precision that sorting and filtering will treat as real. Preserve the granularity that was given where the target allows it, and where it does not, record the padding in the mapping report so nobody later mistakes an artefact for a fact.
 
 ## Troubleshooting matrix
 

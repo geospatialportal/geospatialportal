@@ -33,6 +33,7 @@
   --primary-strong: #0b5d56;
   --link: #0e7490;
   --link-hover: #0f766e;
+  --on-primary: #ffffff;
   --code-bg: #f5f8fa;
   --code-border: #e6edf2;
   --inline-code-bg: #eef3f6;
@@ -42,6 +43,12 @@
   --accent: var(--teal-600);
   --accent-soft: var(--teal-050);
   --accent-ink: #0b5d56;
+
+  /* Scheme-specific surfaces that are not plain palette entries */
+  --header-bg: rgba(255, 255, 255, 0.86);
+  --hero-top: #ffffff;
+  --row-stripe: #fafcfd;
+  --copy-bg: rgba(255, 255, 255, 0.9);
 
   /* Metrics */
   --header-h: 64px;
@@ -62,6 +69,130 @@
 .accent-blue { --accent: var(--blue-600); --accent-soft: #e8f0ff; --accent-ink: #1e40af; }
 .accent-green { --accent: var(--green-600); --accent-soft: #e8f8ee; --accent-ink: #166534; }
 .accent-amber { --accent: var(--amber-500); --accent-soft: #fdf3e2; --accent-ink: #b45309; }
+
+/* =========================================================================
+   Dark theme
+   Every surface colour above is a custom property, so the dark scheme is a
+   token flip: page, header, cards, code, tables AND the interiors of the
+   inline-SVG diagrams (they paint with var(--accent) / var(--surface) /
+   currentColor) all follow. Two entry points, identical bodies:
+     * [data-theme="dark"]            — explicit choice, set by the toggle
+     * prefers-color-scheme: dark     — OS preference, unless "light" is pinned
+   ========================================================================= */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Brand hues lightened so they stay legible on a dark canvas */
+  --teal-700: #5eead4;
+  --teal-600: #2dd4bf;
+  --teal-500: #14b8a6;
+  --teal-050: #113b39;
+  --blue-700: #93c5fd;
+  --blue-600: #60a5fa;
+  --sky-500: #38bdf8;
+  --green-700: #6ee7b7;
+  --green-600: #34d399;
+  --green-500: #22c55e;
+  --amber-600: #fbbf24;
+  --amber-500: #f59e0b;
+
+  /* Neutrals */
+  --ink: #e8eef4;
+  --ink-2: #c6d2de;
+  --muted: #9bacbe;
+  --line: #26333f;
+  --line-2: #3a4a58;
+  --bg: #0b1219;
+  --surface: #121c25;
+  --surface-2: #18242f;
+
+  /* Roles */
+  --primary: #2dd4bf;
+  --primary-strong: #5eead4;
+  --on-primary: #04241f;
+  --link: #7dd3fc;
+  --link-hover: #bae6fd;
+  --code-bg: #0e1922;
+  --code-border: #26333f;
+  --inline-code-bg: #16232d;
+  --inline-code-ink: #99f6e4;
+
+  --accent: #2dd4bf;
+  --accent-soft: #12332f;
+  --accent-ink: #7ee7d6;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.6);
+
+  --header-bg: rgba(11, 18, 25, 0.88);
+  --hero-top: #101b24;
+  --row-stripe: #141f29;
+  --copy-bg: rgba(18, 28, 37, 0.92);
+}
+
+:root[data-theme="dark"] .accent-teal { --accent: #2dd4bf; --accent-soft: #12332f; --accent-ink: #7ee7d6; }
+:root[data-theme="dark"] .accent-blue { --accent: #60a5fa; --accent-soft: #16233a; --accent-ink: #a8c8fb; }
+:root[data-theme="dark"] .accent-green { --accent: #34d399; --accent-soft: #12312a; --accent-ink: #86efc4; }
+:root[data-theme="dark"] .accent-amber { --accent: #fbbf24; --accent-soft: #33270f; --accent-ink: #fcd34d; }
+
+/* Same palette for a reader whose OS asks for dark and who has not pinned a
+   choice — so the page is right before the no-flash script runs, and right
+   without JavaScript at all. Kept byte-identical to the block above. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --teal-700: #5eead4;
+    --teal-600: #2dd4bf;
+    --teal-500: #14b8a6;
+    --teal-050: #113b39;
+    --blue-700: #93c5fd;
+    --blue-600: #60a5fa;
+    --sky-500: #38bdf8;
+    --green-700: #6ee7b7;
+    --green-600: #34d399;
+    --green-500: #22c55e;
+    --amber-600: #fbbf24;
+    --amber-500: #f59e0b;
+
+    --ink: #e8eef4;
+    --ink-2: #c6d2de;
+    --muted: #9bacbe;
+    --line: #26333f;
+    --line-2: #3a4a58;
+    --bg: #0b1219;
+    --surface: #121c25;
+    --surface-2: #18242f;
+
+    --primary: #2dd4bf;
+    --primary-strong: #5eead4;
+    --on-primary: #04241f;
+    --link: #7dd3fc;
+    --link-hover: #bae6fd;
+    --code-bg: #0e1922;
+    --code-border: #26333f;
+    --inline-code-bg: #16232d;
+    --inline-code-ink: #99f6e4;
+
+    --accent: #2dd4bf;
+    --accent-soft: #12332f;
+    --accent-ink: #7ee7d6;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.6);
+
+    --header-bg: rgba(11, 18, 25, 0.88);
+    --hero-top: #101b24;
+    --row-stripe: #141f29;
+    --copy-bg: rgba(18, 28, 37, 0.92);
+  }
+  :root:not([data-theme="light"]) .accent-teal { --accent: #2dd4bf; --accent-soft: #12332f; --accent-ink: #7ee7d6; }
+  :root:not([data-theme="light"]) .accent-blue { --accent: #60a5fa; --accent-soft: #16233a; --accent-ink: #a8c8fb; }
+  :root:not([data-theme="light"]) .accent-green { --accent: #34d399; --accent-soft: #12312a; --accent-ink: #86efc4; }
+  :root:not([data-theme="light"]) .accent-amber { --accent: #fbbf24; --accent-soft: #33270f; --accent-ink: #fcd34d; }
+}
 
 /* ---- Reset / base ---- */
 *, *::before, *::after { box-sizing: border-box; }
@@ -98,17 +229,17 @@ a:hover { color: var(--link-hover); }
 
 .skip-link {
   position: absolute; left: 0.5rem; top: -3rem;
-  background: var(--primary); color: #fff; padding: 0.5rem 0.9rem;
+  background: var(--primary); color: var(--on-primary); padding: 0.5rem 0.9rem;
   border-radius: 8px; z-index: 100; transition: top 0.2s var(--ease);
 }
-.skip-link:focus { top: 0.5rem; color: #fff; }
+.skip-link:focus { top: 0.5rem; color: var(--on-primary); }
 
 :focus-visible { outline: 3px solid var(--sky-500); outline-offset: 2px; border-radius: 4px; }
 
 /* ===================== Header ===================== */
 .site-header {
   position: sticky; top: 0; z-index: 50;
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--header-bg);
   backdrop-filter: saturate(150%) blur(10px);
   border-bottom: 1px solid var(--line);
 }
@@ -146,7 +277,7 @@ a:hover { color: var(--link-hover); }
   background:
     radial-gradient(1100px 380px at 78% -8%, rgba(14, 165, 233, 0.12), transparent 60%),
     radial-gradient(900px 360px at 12% 0%, rgba(20, 184, 166, 0.14), transparent 60%),
-    linear-gradient(180deg, #ffffff 0%, var(--bg) 100%);
+    linear-gradient(180deg, var(--hero-top) 0%, var(--bg) 100%);
   border-bottom: 1px solid var(--line);
 }
 .hero-inner { padding-block: clamp(2.5rem, 6vw, 5rem); }
@@ -314,7 +445,7 @@ a:hover { color: var(--link-hover); }
 .prose pre {
   margin: 0 0 1.4rem; padding: 1rem 1.1rem; overflow-x: auto;
   background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm);
-  font-family: var(--font-mono); font-size: 0.88rem; line-height: 1.6; color: #1f2937;
+  font-family: var(--font-mono); font-size: 0.88rem; line-height: 1.6; color: var(--ink);
   -webkit-overflow-scrolling: touch;
 }
 .code-block > pre { margin: 0; }
@@ -324,12 +455,12 @@ a:hover { color: var(--link-hover); }
   position: absolute; top: 0.55rem; right: 0.55rem;
   display: inline-flex; align-items: center; gap: 0.35rem;
   padding: 0.32rem 0.6rem; font: inherit; font-size: 0.78rem; font-weight: 700;
-  color: var(--ink-2); background: rgba(255, 255, 255, 0.9); border: 1px solid var(--line-2);
+  color: var(--ink-2); background: var(--copy-bg); border: 1px solid var(--line-2);
   border-radius: 7px; cursor: pointer; opacity: 0; transition: opacity 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .code-block:hover .copy-button, .copy-button:focus-visible { opacity: 1; }
 .copy-button:hover { color: var(--primary); border-color: var(--teal-500); }
-.code-block.is-copied .copy-button { color: #fff; background: var(--green-600); border-color: var(--green-600); opacity: 1; }
+.code-block.is-copied .copy-button { color: var(--on-primary); background: var(--green-600); border-color: var(--green-600); opacity: 1; }
 
 /* Prism light theme tokens (palette-aligned) */
 .token.comment, .token.prolog, .token.doctype, .token.cdata { color: #5a6e73; font-style: italic; }
@@ -349,7 +480,7 @@ a:hover { color: var(--link-hover); }
 .prose table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
 .prose th, .prose td { text-align: left; padding: 0.7rem 0.95rem; border-bottom: 1px solid var(--line); }
 .prose thead th { background: var(--surface-2); color: var(--ink); font-weight: 700; border-bottom: 2px solid var(--line-2); white-space: nowrap; }
-.prose tbody tr:nth-child(even) { background: #fafcfd; }
+.prose tbody tr:nth-child(even) { background: var(--row-stripe); }
 .prose tbody tr:hover { background: var(--teal-050); }
 
 /* ===================== Task lists ===================== */
@@ -366,7 +497,7 @@ a:hover { color: var(--link-hover); }
 .task-list-item input[type="checkbox"]:checked { background: var(--primary); border-color: var(--primary); }
 .task-list-item input[type="checkbox"]:checked::after {
   content: ""; display: block; width: 0.32em; height: 0.6em; margin: 0.04em auto 0;
-  border: solid #fff; border-width: 0 0.16em 0.16em 0; transform: rotate(45deg);
+  border: solid var(--on-primary); border-width: 0 0.16em 0.16em 0; transform: rotate(45deg);
 }
 .task-list-item.is-checked { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-2); }
 
@@ -472,3 +603,95 @@ a:hover { color: var(--link-hover); }
 
 /* In-article diagram SVGs: override inline max-width caps so they fill the text column */
 .prose svg[role="img"] { width:100% !important; max-width:100% !important; height:auto; }
+
+/* ===================== Theme toggle ===================== */
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  margin-left: 0.4rem; padding: 0.42rem; cursor: pointer;
+  background: transparent; border: 1px solid var(--line-2); border-radius: 10px;
+  color: var(--ink-2);
+  transition: color 0.2s var(--ease), border-color 0.2s var(--ease), background 0.2s var(--ease);
+}
+.theme-toggle:hover { color: var(--primary); border-color: var(--accent); background: var(--surface-2); }
+.theme-toggle .icon { width: 1.3em; height: 1.3em; }
+/* Show the icon for the scheme the button would switch TO. */
+.theme-toggle .theme-icon-dark { display: none; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-dark { display: block; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-light { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle .theme-icon-dark { display: block; }
+  :root:not([data-theme="light"]) .theme-toggle .theme-icon-light { display: none; }
+}
+/* On narrow screens the nav collapses into a panel, so both controls sit
+   together at the right end: theme first, then the menu button. */
+@media (max-width: 1080px) {
+  .brand { order: 1; }
+  .theme-toggle { order: 2; margin-left: auto; }
+  .nav-toggle { order: 3; margin-left: 0.4rem; }
+}
+
+/* ===================== Prism tokens — dark scheme ===================== */
+:root[data-theme="dark"] .token.comment,
+:root[data-theme="dark"] .token.prolog,
+:root[data-theme="dark"] .token.doctype,
+:root[data-theme="dark"] .token.cdata { color: #93a7b0; }
+:root[data-theme="dark"] .token.punctuation,
+:root[data-theme="dark"] .token.operator,
+:root[data-theme="dark"] .token.entity,
+:root[data-theme="dark"] .token.url { color: #aebccb; }
+:root[data-theme="dark"] .token.keyword,
+:root[data-theme="dark"] .token.selector,
+:root[data-theme="dark"] .token.important,
+:root[data-theme="dark"] .token.atrule { color: #a5c8fd; }
+:root[data-theme="dark"] .token.string,
+:root[data-theme="dark"] .token.attr-value,
+:root[data-theme="dark"] .token.char,
+:root[data-theme="dark"] .token.inserted { color: #86efac; }
+:root[data-theme="dark"] .token.number,
+:root[data-theme="dark"] .token.boolean,
+:root[data-theme="dark"] .token.constant,
+:root[data-theme="dark"] .token.symbol { color: #fcd34d; }
+:root[data-theme="dark"] .token.function,
+:root[data-theme="dark"] .token.class-name { color: #7dd3fc; }
+:root[data-theme="dark"] .token.tag,
+:root[data-theme="dark"] .token.property,
+:root[data-theme="dark"] .token.attr-name,
+:root[data-theme="dark"] .token.builtin { color: #5eead4; }
+:root[data-theme="dark"] .token.regex,
+:root[data-theme="dark"] .token.variable,
+:root[data-theme="dark"] .token.deleted { color: #fda4af; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .token.comment,
+  :root:not([data-theme="light"]) .token.prolog,
+  :root:not([data-theme="light"]) .token.doctype,
+  :root:not([data-theme="light"]) .token.cdata { color: #93a7b0; }
+  :root:not([data-theme="light"]) .token.punctuation,
+  :root:not([data-theme="light"]) .token.operator,
+  :root:not([data-theme="light"]) .token.entity,
+  :root:not([data-theme="light"]) .token.url { color: #aebccb; }
+  :root:not([data-theme="light"]) .token.keyword,
+  :root:not([data-theme="light"]) .token.selector,
+  :root:not([data-theme="light"]) .token.important,
+  :root:not([data-theme="light"]) .token.atrule { color: #a5c8fd; }
+  :root:not([data-theme="light"]) .token.string,
+  :root:not([data-theme="light"]) .token.attr-value,
+  :root:not([data-theme="light"]) .token.char,
+  :root:not([data-theme="light"]) .token.inserted { color: #86efac; }
+  :root:not([data-theme="light"]) .token.number,
+  :root:not([data-theme="light"]) .token.boolean,
+  :root:not([data-theme="light"]) .token.constant,
+  :root:not([data-theme="light"]) .token.symbol { color: #fcd34d; }
+  :root:not([data-theme="light"]) .token.function,
+  :root:not([data-theme="light"]) .token.class-name { color: #7dd3fc; }
+  :root:not([data-theme="light"]) .token.tag,
+  :root:not([data-theme="light"]) .token.property,
+  :root:not([data-theme="light"]) .token.attr-name,
+  :root:not([data-theme="light"]) .token.builtin { color: #5eead4; }
+  :root:not([data-theme="light"]) .token.regex,
+  :root:not([data-theme="light"]) .token.variable,
+  :root:not([data-theme="light"]) .token.deleted { color: #fda4af; }
+}
+
+/* FAQ question text is one flex item inside the summary row */
+.faq-item > summary .faq-question { flex: 1 1 auto; min-width: 0; }

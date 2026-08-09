@@ -31,6 +31,7 @@ The image is assembled in two stages so the compiler toolchain and dev dependenc
 <svg viewBox="0 0 660 420" role="img" aria-label="A two-stage Docker build for TileServer GL: a build stage compiles native modules and installs all npm dependencies, then a slim runtime stage copies only the pruned node_modules and application, adds a non-root user, read-only mounts, and a healthcheck" xmlns="http://www.w3.org/2000/svg" style="max-width:660px;width:100%;height:auto;font-family:inherit">
   <title>Multi-stage build funnels only runtime layers into the final TileServer GL image</title>
   <desc>On the left, the build stage starts from a full Node image, installs native build dependencies such as libcairo and libpango, runs npm ci to compile TileServer GL, then prunes development dependencies. An arrow crosses to the right, where the slim runtime stage starts from a slim Node base and copies only the pruned node_modules and application code. The runtime stage then adds a non-root tileserver user, mounts config.json, styles, and mbtiles read-only, and declares a healthcheck that polls the slash health endpoint. Build-only layers containing compilers and headers are discarded and never ship.</desc>
+  <rect x="0" y="0" width="660" height="420" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-tsgl-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-tsgl-copy" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -191,6 +192,33 @@ docker-compose*.yml
 
 Pin the digest, not just the tag, when you reference the image downstream so a re-pushed tag can never silently change what runs: `registry.example.org/geoportal/tileserver-gl@sha256:...`. To decide whether this container tier is even the right tile delivery choice for your workload, weigh it against the caching-proxy alternative in [MapProxy vs TileServer GL for Tile Delivery](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/mapproxy-vs-tileserver-gl-for-tile-delivery/).
 
+## What belongs in the image and what belongs beside it
+
+The size of a renderer image is decided less by the base distribution than by a single question asked of every file: does this change when the code changes, or when the data changes? Anything on the data side of that line should be mounted rather than baked, because baking it means rebuilding and redeploying the whole fleet whenever a cartographer edits a colour.
+
+<svg viewBox="0 0 790 224" role="img" aria-label="A division of renderer assets into what belongs in the container image and what belongs on a mounted volume. Runtime, libraries, fonts and sprite sheets change with the code and belong in the image. Tile archives, style definitions and per-deployment configuration change with the data and belong on a read-only mount, so a style edit does not require a rebuild." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Baked into the image, or mounted beside it</title>
+  <desc>Two columns splitting renderer assets by what triggers their change: code-cadence assets in the image, data-cadence assets on a read-only mount.</desc>
+  <rect x="0" y="0" width="790" height="224" fill="var(--surface,#fff)"/>
+  <rect x="14" y="22" width="372" height="186" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="22" width="372" height="186" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="200" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">In the image</text>
+  <text x="200" y="68" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">changes when the code changes</text>
+  <text x="36" y="98" font-size="11.5" fill="currentColor" opacity="0.9">runtime and native libraries</text>
+  <text x="36" y="122" font-size="11.5" fill="currentColor" opacity="0.9">font glyph ranges, sprite sheets</text>
+  <text x="36" y="146" font-size="11.5" fill="currentColor" opacity="0.9">the server itself and its defaults</text>
+  <text x="36" y="176" font-size="10.5" fill="currentColor" opacity="0.78">rebuilt on a release; pinned by digest</text>
+  <rect x="404" y="22" width="372" height="186" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.55"/>
+  <text x="590" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">On a read-only mount</text>
+  <text x="590" y="68" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">changes when the data changes</text>
+  <text x="426" y="98" font-size="11.5" fill="currentColor" opacity="0.9">tile archives, often gigabytes</text>
+  <text x="426" y="122" font-size="11.5" fill="currentColor" opacity="0.9">style definitions and colour ramps</text>
+  <text x="426" y="146" font-size="11.5" fill="currentColor" opacity="0.9">per-deployment configuration</text>
+  <text x="426" y="176" font-size="10.5" fill="currentColor" opacity="0.78">swapped without touching the fleet</text>
+</svg>
+
+Fonts sit on the code side despite feeling like cartography, because a glyph range is loaded once at start-up and a missing one fails the render rather than changing its appearance. Styles sit firmly on the data side. Getting that split right is what makes a colour change a configuration update measured in seconds instead of a fleet-wide rollout measured in minutes.
+
 ## Verification
 
 Build the image, inspect what it actually contains, and confirm the health signal flips to healthy.
@@ -219,6 +247,40 @@ docker run --rm tileserver-gl:local sh -c 'command -v gcc || echo "no toolchain:
 {% endraw %}
 
 A `healthy` status plus the absence of `gcc` confirms both goals: the orchestrator has a real readiness signal and the build tooling stayed in stage one. Feed the running container into a latency test to size replicas, as covered in [Benchmarking Tile Latency with k6](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/mapproxy-vs-tileserver-gl-for-tile-delivery/benchmarking-tile-latency-with-k6/).
+
+## Proving the image is actually minimal
+
+"Minimal" is a claim that decays. A base image update adds a package, a debugging session leaves a tool behind, a dependency pulls in a toolchain, and six months later the image is three times its original size with nobody having decided that. Make the claim measurable in the build so the decay is visible at the moment it happens.
+
+<svg viewBox="0 0 780 206" role="img" aria-label="Three build-time assertions that keep an image small. A size budget fails the build when the compressed image exceeds a stated ceiling. A layer audit fails when a build tool or package manager is present in the final stage. A start-up assertion fails when the container takes longer than a stated time to serve its first tile." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Three assertions that keep the claim honest</title>
+  <desc>Three build-stage checks — size budget, contents audit, start-up time — each with what it asserts and the regression it catches.</desc>
+  <rect x="0" y="0" width="780" height="206" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="244" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="136" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Size budget</text>
+  <text x="136" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">fail the build above a</text>
+  <text x="136" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">stated compressed ceiling</text>
+  <text x="136" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: a base image that</text>
+  <text x="136" y="138" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">quietly grew</text>
+  <text x="136" y="168" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">raise it deliberately, in a commit</text>
+  <rect x="270" y="24" width="244" height="164" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="270" y="24" width="244" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="392" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Contents audit</text>
+  <text x="392" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">assert no compiler, package</text>
+  <text x="392" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">manager or shell history</text>
+  <text x="392" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: a debugging tool</text>
+  <text x="392" y="138" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">left in the final stage</text>
+  <text x="392" y="168" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">also removes attack surface</text>
+  <rect x="526" y="24" width="240" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="646" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Start-up assertion</text>
+  <text x="646" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">run the image, request a tile,</text>
+  <text x="646" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">fail above a time budget</text>
+  <text x="646" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: an added init step</text>
+  <text x="646" y="138" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">that slows every scale-out</text>
+  <text x="646" y="168" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the number that decides availability</text>
+</svg>
+
+The third assertion is the one that pays for itself, because start-up time is the availability figure that a fleet's scaling behaviour depends on, and it is the number most easily degraded by a change that looks harmless. Asserting it in the build means the regression is attributed to the commit that caused it rather than discovered during the next traffic spike.
 
 ## Troubleshooting matrix
 

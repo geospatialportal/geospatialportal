@@ -19,6 +19,7 @@ Each OGC request traverses a series of trust boundaries before it reaches tenant
 <svg viewBox="0 0 720 560" role="img" aria-label="Layered boundary path an OGC request crosses, descending from the edge through routing, identity, and data boundaries into PostGIS, with a resilience boundary protecting the edge" xmlns="http://www.w3.org/2000/svg" style="max-width:720px;width:100%;height:auto;font-family:inherit">
   <title>The boundary path of an OGC request from edge to data tier</title>
   <desc>An OGC request for WMS, WFS, WCS, or WMTS descends through four trust boundaries in order. The network and edge boundary terminates TLS, runs the WAF, and validates parameters. The application and routing boundary handles service isolation and throttling. The identity and access boundary checks tokens, RBAC, and tenant scoping. The data and connection boundary applies PgBouncer pooling and query timeouts before the request reaches PostgreSQL with PostGIS. A separate resilience boundary of rate limiting and circuit breakers protects the edge.</desc>
+  <rect x="0" y="0" width="720" height="560" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-arrow-flow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -74,6 +75,7 @@ The **data and connection boundary** is the last line, where PostGIS executes th
 <svg viewBox="0 0 760 540" role="img" aria-label="Concentric trust-zone bands showing the single decision each boundary may make and the controls it owns, nested around a tenant-scoped PostGIS core" xmlns="http://www.w3.org/2000/svg" style="max-width:760px;width:100%;height:auto;font-family:inherit">
   <title>Concentric boundary bands and the one decision each tier is allowed to make</title>
   <desc>Four concentric bands wrap a PostGIS core. The outermost network and edge band decides request syntax only and owns TLS, the WAF, and parameter shape-checking. Inside it, the application and routing band decides service and throughput class and owns service isolation and throttling. Next, the identity and access band is the first that may decide authorization and owns token validation, RBAC, and tenant scoping. The innermost data and connection band decides resource limits and owns row-level security, connection pooling, and statement timeouts. At the center sits the PostgreSQL and PostGIS core holding tenant-scoped rows. A request enters from the top and crosses each band inward.</desc>
+  <rect x="0" y="0" width="760" height="540" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-arrow-zone-in" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
   </defs>
@@ -249,6 +251,48 @@ location /ows {
 ```
 
 Two corollaries keep this boundary honest. First, the cache key must include the tenant scope: a tile cached for tenant A and served to tenant B is a leak that bypasses every upstream control, which is why fallback and cache routing has to be tenant-aware as covered in [Fallback Routing Strategies for Tile Servers](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/fallback-routing-strategies-for-tile-servers/). Second, service-to-service calls — a Celery worker rendering an asynchronous export, for instance — need scoped, rotated credentials rather than a long-lived shared key, so a token that expires mid-job is refreshed rather than widened in scope.
+
+## Proving a Boundary Exists
+
+A boundary that has never rejected anything is indistinguishable from no boundary at all, and this is not a theoretical concern: the most common way an OGC security control fails is that it was correct when written, and a later configuration change routed around it. The proxy rule stayed in the repository, the policy stayed in the bundle, and the traffic stopped passing through them. Nothing errors, no dashboard changes, and the control is gone.
+
+The remedy is to give every boundary a negative test that runs on the same schedule as the positive ones — a request the boundary must refuse, asserted against the real endpoint rather than against the configuration. Each of the boundaries mapped above has an obvious one, and together they take seconds to run.
+
+<svg viewBox="0 0 800 264" role="img" aria-label="A negative test for each boundary. At the edge, a request with an unsupported coordinate reference system must return 400. At the identity boundary, a request with no token must return 401 and with a valid token for another tenant must return 403. At the data boundary, a query run as the application role for another tenant must return zero rows. At the resilience boundary, a burst above the rate limit must return 429. Each test states the response that proves the boundary is still in the request path." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>One falsifiable test per boundary</title>
+  <desc>Four rows, each naming a boundary, the request that must be refused, and the exact response that proves the control is still in the path.</desc>
+  <rect x="0" y="0" width="800" height="264" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">BOUNDARY</text>
+  <text x="220" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">REQUEST IT MUST REFUSE</text>
+  <text x="560" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PROOF</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="62" font-size="12" font-weight="700" fill="currentColor">Edge</text>
+  <text x="20" y="80" font-size="10.5" fill="currentColor" opacity="0.8">parameter shape</text>
+  <text x="220" y="62" font-size="11" fill="currentColor" opacity="0.88">GetMap with a CRS this portal does not publish</text>
+  <text x="220" y="80" font-size="11" fill="currentColor" opacity="0.88">BBOX containing a non-numeric token</text>
+  <text x="560" y="72" font-size="11.5" font-weight="700" fill="currentColor">400, no renderer log line</text>
+  <rect x="16" y="98" width="768" height="48" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="118" font-size="12" font-weight="700" fill="currentColor">Identity</text>
+  <text x="20" y="136" font-size="10.5" fill="currentColor" opacity="0.8">who is asking</text>
+  <text x="220" y="118" font-size="11" fill="currentColor" opacity="0.88">no bearer token at all</text>
+  <text x="220" y="136" font-size="11" fill="currentColor" opacity="0.88">a valid token belonging to another tenant</text>
+  <text x="560" y="128" font-size="11.5" font-weight="700" fill="currentColor">401 then 403, both audited</text>
+  <rect x="16" y="154" width="768" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="174" font-size="12" font-weight="700" fill="currentColor">Data</text>
+  <text x="20" y="192" font-size="10.5" fill="currentColor" opacity="0.8">what may be read</text>
+  <text x="220" y="174" font-size="11" fill="currentColor" opacity="0.88">select another tenant's rows as the application role</text>
+  <text x="220" y="192" font-size="11" fill="currentColor" opacity="0.88">with the session tenant variable unset</text>
+  <text x="560" y="184" font-size="11.5" font-weight="700" fill="currentColor">zero rows, never an error</text>
+  <rect x="16" y="210" width="768" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="230" font-size="12" font-weight="700" fill="currentColor">Resilience</text>
+  <text x="20" y="248" font-size="10.5" fill="currentColor" opacity="0.8">how much, how fast</text>
+  <text x="220" y="230" font-size="11" fill="currentColor" opacity="0.88">a burst above the published per-caller limit</text>
+  <text x="220" y="248" font-size="11" fill="currentColor" opacity="0.88">a single request far above the size cap</text>
+  <text x="560" y="240" font-size="11.5" font-weight="700" fill="currentColor">429 with Retry-After</text>
+</svg>
+
+Two details make these tests worth trusting. Run them against the public hostname, not an internal service address, because the whole failure class being tested is traffic that reaches the backend by a path the boundary does not sit on. And assert the absence of downstream work as well as the status code — a 400 that still produced a renderer log line means the edge rejected the response, not the request, and the expensive part of the attack surface is still exposed.
 
 ## CI/CD Integration and Drift Detection
 

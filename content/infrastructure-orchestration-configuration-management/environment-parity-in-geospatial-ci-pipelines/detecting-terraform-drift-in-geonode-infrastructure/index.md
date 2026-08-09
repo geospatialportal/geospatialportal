@@ -28,9 +28,10 @@ Have these ready before wiring the pipeline, because each is a precondition for 
 
 The core trick is `terraform plan -detailed-exitcode`, whose exit code *is* the drift signal: `0` means no changes, `2` means the plan found differences, and `1` means the command errored. A scheduled job runs the plan against locked state, interprets the exit code, and routes a report. The diagram shows that loop.
 
-<svg viewBox="0 0 660 380" role="img" aria-label="A scheduled CI job pulls the locked Terraform state, runs a read-only plan with detailed exit code against the real GeoNode infrastructure, and branches on the exit code: zero means in sync, two means drift which publishes a report and alert and opens an issue, one means error" xmlns="http://www.w3.org/2000/svg" style="max-width:660px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="8 38 648 277" role="img" aria-label="A scheduled CI job pulls the locked Terraform state, runs a read-only plan with detailed exit code against the real GeoNode infrastructure, and branches on the exit code: zero means in sync, two means drift which publishes a report and alert and opens an issue, one means error" xmlns="http://www.w3.org/2000/svg" style="max-width:648px;width:100%;height:auto;font-family:inherit">
   <title>Scheduled drift-detection loop comparing Terraform state to live GeoNode infrastructure</title>
   <desc>A scheduled trigger, such as an hourly cron, starts a CI job. The job reads the locked remote state and runs terraform plan with the detailed exit code flag using read-only credentials, comparing the recorded state against the real GeoNode infrastructure of RDS, security groups, and load balancers. The command's exit code drives a three-way branch. Exit code zero means state and reality agree, and the job ends green with no drift. Exit code two means the plan detected differences: the job publishes a drift report, alerts the team, and optionally opens an issue or blocks promotion. Exit code one means the command itself errored, which is escalated separately as a pipeline failure. A dashed return arrow shows the loop repeating on the next schedule.</desc>
+  <rect x="8" y="38" width="648" height="277" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-drift-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-drift-alert" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -210,6 +211,40 @@ module "geonode" {
 
 Whether this drift gate belongs alongside a Helm-based release or a Kustomize overlay depends on your packaging model, weighed in [Helm vs Kustomize for GeoNode Deployments](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/helm-vs-kustomize-for-geonode-deployments/).
 
+## Not all drift deserves the same response
+
+A drift detector that treats every difference as an incident trains its audience to ignore it, because most differences are benign: a cloud provider adds a default tag, an autoscaler changes a replica count that the configuration deliberately leaves unmanaged, a certificate is renewed by the mechanism designed to renew it. Sorting drift by cause before deciding what to do with it is what makes the report readable at all.
+
+<svg viewBox="0 0 790 234" role="img" aria-label="Four categories of infrastructure drift and the correct response to each. Provider-authored defaults should be ignored or adopted into configuration. Legitimately dynamic values such as replica counts should be excluded from management. Emergency manual changes should be back-filled into configuration within a short window. Unexplained changes are the only category that warrants investigation as a possible incident." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Sorting drift by cause</title>
+  <desc>Four bands from benign to serious: provider defaults, dynamic values, emergency changes, and unexplained changes, each with the response it warrants.</desc>
+  <rect x="0" y="0" width="790" height="234" fill="var(--surface,#fff)"/>
+  <rect x="16" y="22" width="758" height="48" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="26" y="44" font-size="12" font-weight="700" fill="currentColor">Provider defaults</text>
+  <text x="230" y="44" font-size="11" fill="currentColor" opacity="0.88">tags, generated names, computed attributes</text>
+  <text x="560" y="44" font-size="11" fill="currentColor" opacity="0.88">adopt, or ignore explicitly</text>
+  <text x="26" y="62" font-size="10.5" fill="currentColor" opacity="0.78">nobody did this</text>
+  <text x="230" y="62" font-size="10.5" fill="currentColor" opacity="0.78">appears on every plan until handled</text>
+  <rect x="16" y="78" width="758" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="26" y="100" font-size="12" font-weight="700" fill="currentColor">Dynamic by design</text>
+  <text x="230" y="100" font-size="11" fill="currentColor" opacity="0.88">replica counts under an autoscaler, scaling state</text>
+  <text x="560" y="100" font-size="11" fill="currentColor" opacity="0.88">exclude from management, deliberately</text>
+  <text x="26" y="118" font-size="10.5" fill="currentColor" opacity="0.78">the system did this</text>
+  <text x="230" y="118" font-size="10.5" fill="currentColor" opacity="0.78">otherwise every apply fights the autoscaler</text>
+  <rect x="16" y="134" width="758" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <text x="26" y="156" font-size="12" font-weight="700" fill="currentColor">Emergency change</text>
+  <text x="230" y="156" font-size="11" fill="currentColor" opacity="0.88">a firewall rule opened during an incident</text>
+  <text x="560" y="156" font-size="11" fill="currentColor" opacity="0.88">back-fill into configuration within days</text>
+  <text x="26" y="174" font-size="10.5" fill="currentColor" opacity="0.78">a person did this, knowingly</text>
+  <text x="230" y="174" font-size="10.5" fill="currentColor" opacity="0.78">legitimate, but temporary by definition</text>
+  <rect x="16" y="190" width="758" height="42" rx="7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="6 4" opacity="0.65"/>
+  <text x="26" y="216" font-size="12" font-weight="700" fill="currentColor">Unexplained</text>
+  <text x="230" y="216" font-size="11" fill="currentColor" opacity="0.88">a change with no ticket, commit or incident behind it</text>
+  <text x="560" y="216" font-size="11" fill="currentColor" opacity="0.88">investigate — this is the alert</text>
+</svg>
+
+The value of the sorting is that the bottom band becomes rare enough to take seriously. A drift report that lists three hundred provider-authored differences hides a single unexplained security-group change perfectly; one that lists nothing but the unexplained change makes it impossible to miss.
+
 ## Verification
 
 Prove the detector reports `0` on a clean stack and `2` after a deliberate out-of-band change.
@@ -235,6 +270,45 @@ driftctl scan --from tfstate+s3://geonode-tfstate/prod/terraform.tfstate
 ```
 
 An `exit=0` on the clean baseline followed by `exit=2` after the console edit confirms the pipeline reacts to exactly the changes it should.
+
+## Detecting drift without holding a lock all day
+
+A scheduled drift check runs the same machinery as a deployment, which means it can take the state lock, and a lock held by a cron job at the moment of an incident is a genuinely bad afternoon. It also means a misconfigured job can apply rather than plan, which is worse.
+
+Run drift detection with a read-only credential and a refresh-only plan, in a workspace that cannot apply, and give it a lock timeout short enough that it yields to a human immediately. If the check cannot obtain the lock, that is a successful outcome — somebody is deploying, and the drift question can wait for the next run.
+
+<svg viewBox="0 0 780 200" role="img" aria-label="Guardrails for a scheduled drift check: read-only credentials so it cannot mutate, a short lock timeout so it yields to human deployments, plan-only execution with no apply path, and a result routed to a report rather than to an automated remediation." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Four guardrails for automated drift detection</title>
+  <desc>Four cards describing the credential, locking, execution and output constraints that keep a scheduled drift check from interfering with deployments.</desc>
+  <rect x="0" y="0" width="780" height="200" fill="var(--surface,#fff)"/>
+  <rect x="14" y="26" width="180" height="150" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="26" width="180" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="104" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">read-only</text>
+  <text x="104" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">credentials that cannot</text>
+  <text x="104" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">create, modify or delete</text>
+  <text x="104" y="124" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">a mistake in the job</text>
+  <text x="104" y="140" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">cannot change anything</text>
+  <rect x="208" y="26" width="180" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="298" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">short lock wait</text>
+  <text x="298" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">give up in seconds if</text>
+  <text x="298" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the state is busy</text>
+  <text x="298" y="124" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">a deploy always wins</text>
+  <text x="298" y="140" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">against a report</text>
+  <rect x="402" y="26" width="180" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="492" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">plan only</text>
+  <text x="492" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">refresh and compare;</text>
+  <text x="492" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">no apply path exists</text>
+  <text x="492" y="124" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">self-healing is a separate,</text>
+  <text x="492" y="140" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">reviewed decision</text>
+  <rect x="596" y="26" width="170" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="681" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">report out</text>
+  <text x="681" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">sorted by cause,</text>
+  <text x="681" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">not by resource</text>
+  <text x="681" y="124" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the unexplained band</text>
+  <text x="681" y="140" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">is the only alert</text>
+</svg>
+
+Automatic remediation is tempting and should be a separate decision taken per resource type, not a global setting. Reverting an unexplained firewall change automatically is defensible; reverting an unexplained database parameter while an engineer is mid-incident is how a detector becomes the cause.
 
 ## Troubleshooting matrix
 

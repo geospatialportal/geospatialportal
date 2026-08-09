@@ -17,6 +17,7 @@ The indexing path below shows validated records flowing through the bulk buffer 
 <svg viewBox="0 0 980 200" role="img" aria-label="Indexing path: validated metadata records flow through a bulk index buffer into geo-aware primary shards, then age through ILM hot, warm and cold tiers, while spatial and text queries read the live index" xmlns="http://www.w3.org/2000/svg" style="max-width:980px;width:100%;height:auto;font-family:inherit">
   <title>Search indexing path and lifecycle tiers</title>
   <desc>Validated metadata records enter a bulk index buffer that performs idempotent upserts, which writes into primary shards of 30 to 50 gigabytes carrying geo_shape and geo_point fields. Spatial and text queries read that live index from above. From the index, data ages left to right through the index lifecycle management tiers: hot, then warm after thirty days, then cold after one hundred and twenty days.</desc>
+  <rect x="0" y="0" width="980" height="200" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-es-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-es-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -263,6 +264,7 @@ Align tuning with the official [Elasticsearch `geo_shape` mapping documentation]
 <svg viewBox="0 0 1080 470" role="img" aria-label="Troubleshooting matrix mapping six search-indexing symptoms to the log path or command that confirms each cause and the config flag or action that resolves it" xmlns="http://www.w3.org/2000/svg" style="max-width:1080px;width:100%;height:auto;font-family:inherit">
   <title>Search-indexing troubleshooting decision flow</title>
   <desc>Each row routes a paging symptom to where the cause is confirmed and to the resolving action. Bulk indexing stalls map to EsRejectedExecutionException and rising 429s in the Elasticsearch cluster log, resolved by lowering chunk_size, raising initial_backoff and setting refresh_interval to 30s. A rejected harvest batch maps to mapper_parsing_exception in the indexing log, resolved upstream while keeping dynamic strict. Slow spatial queries map to the search slowlog, resolved by requiring a bounding box and using filter context. A circuit_breaking_exception maps to breaker trip counters in _nodes/stats/breaker, resolved by capping size and from, using search_after and lowering cardinality. Cross-tenant leakage is confirmed by replaying the query with the scoped key, resolved by enforcing document-level security and an isolation test. Storage that never shrinks maps to _ilm/explain, resolved by matching rollover_alias and checking data_tier on nodes.</desc>
+  <rect x="0" y="0" width="1080" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-ts-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
   </defs>
@@ -360,6 +362,82 @@ Align tuning with the official [Elasticsearch `geo_shape` mapping documentation]
     </g>
   </g>
 </svg>
+
+## Why Spatial Catalogue Search Is Not Ordinary Text Search
+
+A catalogue search box looks like any other, and the queries typed into it are not like any other. People search for places, and place names break the assumptions a general-purpose text index is built on: they are frequently multi-word, frequently ambiguous, frequently rendered differently by different sources, and frequently the same string as a common word. A relevance model tuned for documents ranks a dataset whose abstract mentions a city thirty times above the dataset that actually covers that city, because the first one looks more "about" it by term frequency.
+
+<svg viewBox="0 0 800 258" role="img" aria-label="Four ways place-name queries differ from ordinary text search, each with the failure it produces in a default configuration and the mitigation. Multi-word names get split and match partially. Ambiguous names match several distinct places. Variant spellings and diacritics fail to match. Common-word names match unrelated text. Mitigations include phrase matching, disambiguation by extent, normalisation, and field boosting." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Four ways place names break a default search configuration</title>
+  <desc>Four rows: multi-word names, ambiguity, variants, and common-word collisions, each with the resulting failure and the mitigation that addresses it.</desc>
+  <rect x="0" y="0" width="800" height="258" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PROPERTY OF PLACE NAMES</text>
+  <text x="330" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">DEFAULT BEHAVIOUR</text>
+  <text x="580" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">MITIGATION</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="66" font-size="12" font-weight="700" fill="currentColor">multi-word</text>
+  <text x="20" y="84" font-size="10.5" fill="currentColor" opacity="0.8">two or three tokens, one place</text>
+  <text x="330" y="74" font-size="11" fill="currentColor" opacity="0.88">tokens matched independently</text>
+  <text x="580" y="74" font-size="11" fill="currentColor" opacity="0.88">phrase matching, boosted</text>
+  <rect x="16" y="100" width="768" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">ambiguous</text>
+  <text x="20" y="142" font-size="10.5" fill="currentColor" opacity="0.8">the same name in many regions</text>
+  <text x="330" y="132" font-size="11" fill="currentColor" opacity="0.88">all of them rank together</text>
+  <text x="580" y="132" font-size="11" fill="currentColor" opacity="0.88">disambiguate by map extent</text>
+  <rect x="16" y="158" width="768" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="182" font-size="12" font-weight="700" fill="currentColor">variant forms</text>
+  <text x="20" y="200" font-size="10.5" fill="currentColor" opacity="0.8">diacritics, historic and local names</text>
+  <text x="330" y="190" font-size="11" fill="currentColor" opacity="0.88">no match at all</text>
+  <text x="580" y="190" font-size="11" fill="currentColor" opacity="0.88">normalise, plus a synonym list</text>
+  <rect x="16" y="216" width="768" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="240" font-size="12" font-weight="700" fill="currentColor">common words</text>
+  <text x="330" y="240" font-size="11" fill="currentColor" opacity="0.88">matches unrelated prose</text>
+  <text x="580" y="240" font-size="11" fill="currentColor" opacity="0.88">boost the title and place fields</text>
+</svg>
+
+The second row is where a catalogue can do something a general search engine cannot: it knows where the user is looking. If the search is issued from a map, the current extent is a disambiguation signal at least as strong as anything in the text, and using it to boost — not to filter — resolves most ambiguity without hiding results that lie outside the viewport.
+
+## Reindexing Without a Search Outage
+
+Analysis settings, field mappings, and synonym lists are not editable in place: changing them means building a new index and moving to it. Doing that naively — delete, recreate, reload — produces a window during which the catalogue's search returns nothing, which users report as the catalogue being broken rather than as maintenance.
+
+Use an alias as the name the application queries, and swap it. Build the new index alongside the old one, reindex into it from the source of record, run the query-set check against the new index directly, and then repoint the alias atomically. The application never learns that anything happened, and the previous index remains available for an immediate reversal if the check missed something.
+
+<svg viewBox="0 0 790 224" role="img" aria-label="An alias-based reindex. The application queries an alias that points at the current index. A new index is built alongside and populated from the source of record. A query-set check runs against the new index directly. The alias is repointed atomically, and the old index is retained for a period so a reversal is immediate." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Reindexing behind an alias</title>
+  <desc>Four steps: build alongside, populate from the source of record, verify against the new index, then repoint the alias atomically, keeping the old index for reversal.</desc>
+  <defs><marker id="rix-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="790" height="224" fill="var(--surface,#fff)"/>
+  <rect x="14" y="30" width="172" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="100" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">1 · build alongside</text>
+  <text x="100" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">new settings, new mapping</text>
+  <text x="100" y="96" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">no traffic yet</text>
+  <line x1="190" y1="70" x2="208" y2="70" stroke="currentColor" stroke-width="1.7" marker-end="url(#rix-a)" opacity="0.6"/>
+  <rect x="212" y="30" width="172" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="298" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">2 · populate</text>
+  <text x="298" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">from the source of record,</text>
+  <text x="298" y="96" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">not from the old index</text>
+  <line x1="388" y1="70" x2="406" y2="70" stroke="currentColor" stroke-width="1.7" marker-end="url(#rix-a)" opacity="0.6"/>
+  <rect x="410" y="30" width="172" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="496" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">3 · verify</text>
+  <text x="496" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">run the query set against</text>
+  <text x="496" y="96" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">the new index by name</text>
+  <line x1="586" y1="70" x2="604" y2="70" stroke="currentColor" stroke-width="1.7" marker-end="url(#rix-a)" opacity="0.6"/>
+  <rect x="608" y="30" width="168" height="80" rx="8" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="608" y="30" width="168" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="692" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">4 · swap the alias</text>
+  <text x="692" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">atomic; no application</text>
+  <text x="692" y="96" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">change, no outage</text>
+  <text x="16" y="152" font-size="11.5" font-weight="700" fill="currentColor">Two details that decide whether this is reversible</text>
+  <text x="16" y="174" font-size="11" fill="currentColor" opacity="0.85">Populate from the source of record — reindexing from the old index copies whatever was wrong with it.</text>
+  <text x="16" y="196" font-size="11" fill="currentColor" opacity="0.85">Keep the old index until the new one has served a full traffic cycle, so a reversal is an alias swap.</text>
+  <text x="16" y="216" font-size="11" fill="currentColor" opacity="0.8">Writes during the window need dual-indexing or a pause — decide which before starting.</text>
+</svg>
+
+The last line matters more than it looks. If records are being ingested while the reindex runs, anything written after the snapshot but before the swap exists in the old index only. Either write to both indices for the duration, or pause ingestion for the window — both are acceptable, and discovering which you chose after the swap is not.
+
+Keep a fixed query set in version control for exactly this purpose: thirty or so real searches taken from the catalogue's own logs, each with the record a curator agrees should rank first. It is not a relevance benchmark in any formal sense, and it does not need to be. Its job is to fail loudly when an analyser change that improved one class of query silently broke another — the diacritic fix that stopped matching hyphenated names, the synonym list that made a common word match everything. Run it before every alias swap and record the result next to the index version, so a later regression can be traced to the change that introduced it rather than debated.
 
 ## Related
 

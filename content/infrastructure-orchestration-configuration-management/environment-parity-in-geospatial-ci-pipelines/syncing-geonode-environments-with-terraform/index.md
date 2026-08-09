@@ -18,9 +18,10 @@ GeoNode couples a Django web application, [PostgreSQL with PostGIS](https://www.
 
 The continuous sync cycle below shows how each tier's state is reviewed before apply, with scheduled plans surfacing drift as actionable tickets.
 
-<svg viewBox="0 0 880 430" role="img" aria-label="Continuous GeoNode sync cycle: terraform plan runs per workspace, a review gate catches unexpected replacements, a clean plan is applied to partitioned remote state, and a scheduled plan surfaces drift as a remediation ticket" xmlns="http://www.w3.org/2000/svg" style="max-width:880px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="6 112 864 278" role="img" aria-label="Continuous GeoNode sync cycle: terraform plan runs per workspace, a review gate catches unexpected replacements, a clean plan is applied to partitioned remote state, and a scheduled plan surfaces drift as a remediation ticket" xmlns="http://www.w3.org/2000/svg" style="max-width:864px;width:100%;height:auto;font-family:inherit">
   <title>Continuous Terraform sync and drift-detection cycle for GeoNode tiers</title>
   <desc>For each workspace, terraform plan feeds a review gate that asks whether the plan contains unexpected replacements. If yes, the change is scoped with -target or the module is revised and the plan is re-run. If no, the saved plan is applied to remote state that is partitioned into networking, database, application, and storage. A scheduled plan reads that state on a timer and, on any divergence, opens a drift alert and remediation ticket that feeds back into the next plan.</desc>
+  <rect x="6" y="112" width="864" height="278" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-sync-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-sync-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -192,6 +193,39 @@ drift_detection:
 
 This is the same reconciliation discipline applied to the rendering tier in [Containerizing TileServer GL for High Availability](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/containerizing-tileserver-gl-for-high-availability/) and to the edge in [Reverse Proxy Configuration for WMS/WFS](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/reverse-proxy-configuration-for-wmswfs/).
 
+## What must differ between environments, and how to say so
+
+Parity does not mean identity. Some things must differ — credentials, hostnames, data volumes, and the size of everything — and a configuration that pretends otherwise either leaks production credentials into staging or makes staging so expensive that it gets switched off. The useful discipline is to name the permitted differences explicitly, in one place, so that anything not on the list is a defect rather than a decision nobody remembers making.
+
+<svg viewBox="0 0 790 218" role="img" aria-label="Three categories of configuration across environments. Values that must be identical, such as software versions, spatial library versions and schema, are set once in the shared module. Values that must differ, such as hostnames, credentials and instance sizes, are declared per environment in a short list. Values that may differ, such as data volume and retention, are declared with the reason. Anything outside these lists is drift." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Three lists that define parity</title>
+  <desc>Identical, must-differ and may-differ categories, each with examples and where the value is declared, and a closing statement that anything unlisted counts as drift.</desc>
+  <rect x="0" y="0" width="790" height="218" fill="var(--surface,#fff)"/>
+  <rect x="14" y="22" width="248" height="148" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="14" y="22" width="248" height="148" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="138" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Must be identical</text>
+  <text x="34" y="76" font-size="11" fill="currentColor" opacity="0.88">software and image digests</text>
+  <text x="34" y="98" font-size="11" fill="currentColor" opacity="0.88">spatial library versions</text>
+  <text x="34" y="120" font-size="11" fill="currentColor" opacity="0.88">database schema and extensions</text>
+  <text x="34" y="152" font-size="10.5" fill="currentColor" opacity="0.78">declared once, in the shared module</text>
+  <rect x="272" y="22" width="248" height="148" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="396" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Must differ</text>
+  <text x="292" y="76" font-size="11" fill="currentColor" opacity="0.88">hostnames and certificates</text>
+  <text x="292" y="98" font-size="11" fill="currentColor" opacity="0.88">credentials and secret paths</text>
+  <text x="292" y="120" font-size="11" fill="currentColor" opacity="0.88">instance sizes and replica counts</text>
+  <text x="292" y="152" font-size="10.5" fill="currentColor" opacity="0.78">one short per-environment file</text>
+  <rect x="530" y="22" width="246" height="148" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="653" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">May differ, with a reason</text>
+  <text x="550" y="76" font-size="11" fill="currentColor" opacity="0.88">data volume and extent</text>
+  <text x="550" y="98" font-size="11" fill="currentColor" opacity="0.88">backup retention</text>
+  <text x="550" y="120" font-size="11" fill="currentColor" opacity="0.88">alerting destinations</text>
+  <text x="550" y="152" font-size="10.5" fill="currentColor" opacity="0.78">the reason is written next to the value</text>
+  <text x="395" y="196" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">Anything not on one of these three lists is drift, and the pipeline says so</text>
+  <text x="395" y="212" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">which makes the lists worth keeping short enough that people read them</text>
+</svg>
+
+Keeping the middle list short is the practical goal. Every entry is a place where staging stops predicting production, and a portal whose environments differ in twenty ways has a staging environment that tests the deployment mechanism and nothing else.
+
 ## Verification
 
 Confirm that a sync actually converged before declaring an environment promoted:
@@ -212,6 +246,42 @@ Confirm that a sync actually converged before declaring an environment promoted:
 - **Spatial query plans are stable.** Run `EXPLAIN ANALYZE` on a representative layer and confirm the index path matches staging, proving GiST indexes survived the sync.
 - **GeoServer reads the synchronized data directory.** Verify `GEOSERVER_DATA_DIR` resolves to the Terraform-managed volume and that layer styles and security policies are present.
 - **Celery workers register.** Check the broker management UI or `celery -A geonode inspect active_queues` to confirm the scaled worker count attached to the expected vhost.
+
+## State files are infrastructure too
+
+The state file is the part of this system that is easiest to treat casually and hardest to recover from. It is not a cache: it holds the mapping between configuration and real resources, and losing it means a subsequent apply believes nothing exists and cheerfully proposes creating a second copy of the entire environment. A corrupted or truncated state is worse, because the proposal looks plausible.
+
+Three properties make state safe, and all three are configuration rather than discipline. Remote storage with versioning means a bad state can be rolled back to the previous version rather than reconstructed by importing resources one at a time. Locking prevents two applies from interleaving and writing a state that describes neither outcome. And separate state per environment means an error while working on staging cannot damage production's record of itself — which is the argument against one large state containing everything, quite apart from the plan times.
+
+<svg viewBox="0 0 790 214" role="img" aria-label="Three properties that make infrastructure state recoverable: versioned remote storage so a bad state can be rolled back, locking so two applies cannot interleave, and separate state per environment so an error in staging cannot damage production's record. Each is shown with the failure it prevents." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Three properties that make state recoverable</title>
+  <desc>Three cards — versioned storage, locking, and per-environment separation — each naming the failure it prevents and what happens without it.</desc>
+  <rect x="0" y="0" width="790" height="214" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="248" height="164" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="24" width="248" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="138" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Versioned storage</text>
+  <text x="138" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">every write keeps the</text>
+  <text x="138" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">previous version</text>
+  <text x="138" y="124" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">without it: recovery means</text>
+  <text x="138" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">importing resources by hand</text>
+  <text x="138" y="170" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">roll back, then re-plan</text>
+  <rect x="272" y="24" width="248" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="396" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Locking</text>
+  <text x="396" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">one apply at a time,</text>
+  <text x="396" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">enforced by the backend</text>
+  <text x="396" y="124" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">without it: a state describing</text>
+  <text x="396" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">neither of two outcomes</text>
+  <text x="396" y="170" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the pipeline and a laptop both apply</text>
+  <rect x="530" y="24" width="246" height="164" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="653" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">One state per environment</text>
+  <text x="653" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">staging and production</text>
+  <text x="653" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">never share a file</text>
+  <text x="653" y="124" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">without it: a staging mistake</text>
+  <text x="653" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">reaches production's record</text>
+  <text x="653" y="170" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">also keeps plan times sane</text>
+</svg>
+
+Back up state on a schedule independently of the storage backend's own versioning, and rehearse a restore once. The rehearsal takes twenty minutes and answers the only question that matters in the moment it is needed: whether the recovery path is a documented procedure or a research project.
 
 ## Troubleshooting matrix
 

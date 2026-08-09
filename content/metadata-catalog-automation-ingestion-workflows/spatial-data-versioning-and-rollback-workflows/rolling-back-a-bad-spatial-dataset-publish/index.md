@@ -27,9 +27,10 @@ Each of these must already be true; a rollback is not the time to discover the p
 
 The rollback is a fixed six-step sequence. Each step is idempotent and independently verifiable, so a rollback interrupted midway can be resumed without doubling any effect.
 
-<svg viewBox="0 0 980 200" role="img" aria-label="Rollback sequence in six stages left to right: detect the bad publish, select the last-good version tag, swap the GeoServer layer back to the prior store, purge the affected tile cache, repoint the catalog record, and verify features and metadata" xmlns="http://www.w3.org/2000/svg" style="max-width:980px;width:100%;height:auto;font-family:inherit">
+<svg viewBox="0 50 980 100" role="img" aria-label="Rollback sequence in six stages left to right: detect the bad publish, select the last-good version tag, swap the GeoServer layer back to the prior store, purge the affected tile cache, repoint the catalog record, and verify features and metadata" xmlns="http://www.w3.org/2000/svg" style="max-width:980px;width:100%;height:auto;font-family:inherit">
   <title>Six-stage rollback sequence for a bad spatial dataset publish</title>
   <desc>A left-to-right pipeline of six stages. Stage one, detect the bad publish from a validation alert or user report. Stage two, select the last-good version tag by walking the version history. Stage three, swap the GeoServer layer alias back to the prior versioned datastore via the REST API. Stage four, purge the MapProxy tile cache for the affected layer and extent. Stage five, repoint the catalog and CSW record to the restored version inside a transaction. Stage six, verify feature count, CRS, and metadata against the last-good manifest and write the post-incident note.</desc>
+  <rect x="0" y="50" width="980" height="100" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-rb-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
   </defs>
@@ -179,6 +180,38 @@ If your CSW is GeoNetwork or pycsw with its own record store rather than raw Pos
 
 With service restored, capture what happened while it is fresh: the bad version `id`, the detection trigger and timestamp, the last-good version rolled back to, the wall-clock recovery time, and the root cause if known (a source extract with a truncated feature set, a CRS misdeclaration upstream). Attach it to the quarantined version so a later review can inspect the exact store that failed. This note is what tightens the pre-publish gate so the same class of bad publish is caught before promotion next time.
 
+## Deciding to roll back, and when not to
+
+Rollback is not always the right response to a bad publish, and reaching for it reflexively can make an incident longer. The deciding question is whether the previous version is actually better for the people using the portal right now — which is obvious when a dataset is corrupt and much less obvious when it is merely wrong in one area, or when the previous version is a year old and missing everything published since.
+
+<svg viewBox="0 0 790 232" role="img" aria-label="Four defect shapes and the right response to each. Corrupt or unreadable data warrants an immediate rollback. A wrong value in a small area warrants a targeted correction and a forward publish. Missing records warrant a rollback only if the previous version had them. A schema change that breaks clients warrants a rollback regardless of data quality, because consumers cannot read the new form." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Which defects warrant a rollback</title>
+  <desc>Four rows pairing a defect shape with the recommended response and the reasoning behind it.</desc>
+  <rect x="0" y="0" width="790" height="232" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">DEFECT</text>
+  <text x="260" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">RESPONSE</text>
+  <text x="500" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">BECAUSE</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="44" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <text x="20" y="70" font-size="12" font-weight="700" fill="currentColor">corrupt or unreadable</text>
+  <text x="260" y="70" font-size="11" font-weight="700" fill="currentColor">roll back now</text>
+  <text x="500" y="70" font-size="11" fill="currentColor" opacity="0.88">anything is better than unusable</text>
+  <rect x="16" y="94" width="758" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="122" font-size="12" font-weight="700" fill="currentColor">wrong in a small area</text>
+  <text x="260" y="122" font-size="11" fill="currentColor" opacity="0.88">correct and publish forward</text>
+  <text x="500" y="122" font-size="11" fill="currentColor" opacity="0.88">rollback discards good new data</text>
+  <rect x="16" y="146" width="758" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="174" font-size="12" font-weight="700" fill="currentColor">records missing</text>
+  <text x="260" y="174" font-size="11" fill="currentColor" opacity="0.88">roll back only if the old version had them</text>
+  <text x="500" y="174" font-size="11" fill="currentColor" opacity="0.88">check before assuming</text>
+  <rect x="16" y="198" width="758" height="32" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <text x="20" y="220" font-size="12" font-weight="700" fill="currentColor">schema broke clients</text>
+  <text x="260" y="220" font-size="11" font-weight="700" fill="currentColor">roll back</text>
+  <text x="500" y="220" font-size="11" fill="currentColor" opacity="0.88">correct data nobody can read is not usable</text>
+</svg>
+
+The bottom row is the one people hesitate over, because the data is fine and rolling back feels like discarding good work. It is not: a consumer whose integration has stopped parsing the layer is receiving nothing at all, and restoring their service outranks publishing an improvement that can be republished tomorrow with a compatible schema and a deprecation window.
+
 ## Verification
 
 Confirm the rollback took at every layer before you unfreeze the pipeline.
@@ -210,6 +243,38 @@ psql "$PG_DSN" -c \
 ```
 
 When all five agree, resume the pipeline. Feature count and CRS matching the last-good manifest, plus a cache MISS that returns correct geometry, together prove data, tiles, and metadata are consistent on the restored version.
+
+## Tell the people who already took a copy
+
+A rollback restores what the portal serves; it does nothing about the copies that were made while the bad version was live. Downstream consumers harvest on their own schedules, analysts export to their own workspaces, and printed maps have no update mechanism at all. From their perspective the withdrawn version is simply the data, and it stays that way until somebody says otherwise.
+
+<svg viewBox="0 0 780 202" role="img" aria-label="Who to notify after a rollback and how to identify them. Downstream catalogues are identified from their harvest logs during the affected window. API consumers are identified from access logs carrying the withdrawn version stamp. Interactive users cannot be identified individually and are reached by a notice on the dataset page. Printed and exported copies cannot be reached at all, which is why the notice must persist." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Reaching the copies that were already taken</title>
+  <desc>Four consumer types, how each can be identified after a rollback, and how reachable each one is.</desc>
+  <rect x="0" y="0" width="780" height="202" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">WHO TOOK A COPY</text>
+  <text x="270" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">IDENTIFY THEM FROM</text>
+  <text x="560" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">REACHABLE?</text>
+  <line x1="16" y1="34" x2="764" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="748" height="36" rx="7" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <text x="20" y="66" font-size="11.5" font-weight="700" fill="currentColor">downstream catalogues</text>
+  <text x="270" y="66" font-size="11" fill="currentColor" opacity="0.88">their harvest requests in the window</text>
+  <text x="560" y="66" font-size="11" fill="currentColor" opacity="0.88">yes — they have a contact</text>
+  <rect x="16" y="86" width="748" height="36" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="110" font-size="11.5" font-weight="700" fill="currentColor">API consumers</text>
+  <text x="270" y="110" font-size="11" fill="currentColor" opacity="0.88">responses stamped with the version</text>
+  <text x="560" y="110" font-size="11" fill="currentColor" opacity="0.88">usually — if keys are attributed</text>
+  <rect x="16" y="130" width="748" height="36" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="154" font-size="11.5" font-weight="700" fill="currentColor">interactive users</text>
+  <text x="270" y="154" font-size="11" fill="currentColor" opacity="0.88">not individually</text>
+  <text x="560" y="154" font-size="11" fill="currentColor" opacity="0.88">a notice on the dataset page</text>
+  <rect x="16" y="174" width="748" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" opacity="0.5"/>
+  <text x="20" y="192" font-size="11.5" font-weight="700" fill="currentColor">exports and printed maps</text>
+  <text x="270" y="192" font-size="11" fill="currentColor" opacity="0.88">not at all</text>
+  <text x="560" y="192" font-size="11" fill="currentColor" opacity="0.88">no — so the notice must persist</text>
+</svg>
+
+Make notification part of the rollback procedure rather than an afterthought. The version stamped into responses tells you which consumers fetched during the affected window, and the harvest logs of any downstream catalogue tell you which of them took records. A short message naming the version, the window, and what was wrong lets each of them decide what to do — which is all they need and all you can offer. Publishing the correction silently and hoping the copies expire is how a withdrawn dataset ends up cited in a report six months later.
 
 ## Troubleshooting matrix
 

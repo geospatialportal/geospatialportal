@@ -28,6 +28,7 @@ The sequence below traces the token loop: issue the first windowed `ListRecords`
 <svg viewBox="0 0 780 400" role="img" aria-label="Sequence for resumption-token pagination across three lifelines — harvester, cursor store, and OAI-PMH repository. The harvester issues ListRecords with metadataPrefix and from, receives a page of records plus a resumptionToken, persists that token to the cursor store, upserts the records, then re-issues ListRecords with only the resumptionToken; this loop repeats until a response returns no token, at which point the harvester clears the token and advances the watermark. A footnote states that a badResumptionToken response discards the token and restarts the windowed request from the saved from-cursor" xmlns="http://www.w3.org/2000/svg" style="max-width:780px;width:100%;height:auto;font-family:inherit">
   <title>Resumption-token pagination loop</title>
   <desc>A sequence diagram with three lifelines: Harvester, Cursor store, and OAI-PMH repository. The harvester issues ListRecords with metadataPrefix and from against the repository, which returns a page of records and a resumptionToken. The harvester persists that token to the cursor store, upserts the page of records, then re-issues ListRecords carrying only the resumptionToken. The loop repeats until the repository returns a page with no token, at which point the harvester clears the token and advances the watermark. A note states that a badResumptionToken response causes the harvester to discard the token and restart the windowed ListRecords from the saved from-cursor.</desc>
+  <rect x="0" y="0" width="780" height="400" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-rtok-arr" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-rtok-arr-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -183,6 +184,33 @@ The cursor store backing `state.commit` should be a durable table or key. A mini
 }
 ```
 
+## Tokens are the source's state, not yours
+
+A resumption token is an opaque handle to a cursor the server is holding, and every difficulty with paginated harvesting follows from that one fact. The token means nothing to the harvester, cannot be constructed or repaired locally, and — critically — may expire on the server's schedule rather than yours. Treating it as a durable bookmark, to be stored and resumed hours later, is the single most common way a harvest of a large source fails halfway.
+
+<svg viewBox="0 0 790 224" role="img" aria-label="What a resumption token can and cannot be relied on for. It is valid for the continuation of one traversal, held by the server, and may expire. It cannot be reused after a delay, cannot be reconstructed, and does not identify a stable position that survives an interruption. The consequence is that a page-level failure must restart the traversal or fall back to a datestamp window." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>What a resumption token is, and what it is not</title>
+  <desc>Two columns listing what a token can be relied on for and what it cannot, with the operational consequence for a long traversal.</desc>
+  <rect x="0" y="0" width="790" height="224" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="372" height="140" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="14" y="24" width="372" height="140" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="200" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Can rely on</text>
+  <text x="34" y="80" font-size="11" fill="currentColor" opacity="0.88">continuing this traversal, right now</text>
+  <text x="34" y="104" font-size="11" fill="currentColor" opacity="0.88">an ordering the server is maintaining</text>
+  <text x="34" y="128" font-size="11" fill="currentColor" opacity="0.88">a completeness count, when offered</text>
+  <text x="34" y="152" font-size="10.5" fill="currentColor" opacity="0.78">use it immediately; keep the loop tight</text>
+  <rect x="404" y="24" width="372" height="140" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="590" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Cannot rely on</text>
+  <text x="424" y="80" font-size="11" fill="currentColor" opacity="0.88">reusing it after a pause or a restart</text>
+  <text x="424" y="104" font-size="11" fill="currentColor" opacity="0.88">reconstructing it from anything local</text>
+  <text x="424" y="128" font-size="11" fill="currentColor" opacity="0.88">it surviving an upstream deployment</text>
+  <text x="424" y="152" font-size="10.5" fill="currentColor" opacity="0.78">never store it as a long-lived bookmark</text>
+  <text x="395" y="192" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">Consequence: a failure mid-traversal restarts the traversal — so the harvest must be idempotent, not resumable</text>
+  <text x="395" y="212" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">record progress by what was written, not by where the cursor was</text>
+</svg>
+
+The design that follows from this is to make restarting cheap rather than to make resuming reliable. Upsert every record as it arrives, so a restarted traversal re-writes rows that are already correct instead of duplicating them, and advance the persisted watermark only when a traversal completes. A partially completed harvest then costs bandwidth and time on the next attempt, and costs nothing in correctness — which is the right trade against a token that was never yours to keep.
+
 ## Verification
 
 Confirm the loop terminated cleanly, harvested every promised record, and is a no-op on re-run. Execute against a staging endpoint first.
@@ -208,6 +236,39 @@ psql -At -c "SELECT count(*) FROM catalog_record WHERE harvested_at >= '2026-07-
 ```
 
 A stored count equal to `completeListSize`, a null token with an advanced `last_ts`, and an unchanged row count on re-run together prove the paging loop is complete, crash-safe, and idempotent. Wire checks 1 and 2 into a pipeline gate so no promotion happens on a short harvest.
+
+## Guarding the loop against a source that never ends
+
+A pagination loop trusts the server to stop it, and a misbehaving source will not. The failure modes are all variations on the same theme: a token that returns itself, a cursor that wraps to the beginning, a page count that never decreases. Each turns a harvest into an infinite loop that consumes the source, the harvester and the disk until somebody notices.
+
+<svg viewBox="0 0 780 214" role="img" aria-label="Three guards on a pagination loop. A page ceiling stops the traversal after a maximum number of pages. A token-repetition check stops when the same token is returned twice. A total-record ceiling stops when the number of records exceeds a plausible multiple of the source's known size. Each guard should stop the run and alert rather than continue." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Three guards that bound a pagination loop</title>
+  <desc>Page ceiling, repeated-token detection and record ceiling, each with what it catches and the action it takes.</desc>
+  <rect x="0" y="0" width="780" height="214" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="244" height="152" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="136" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">page ceiling</text>
+  <text x="136" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">stop after N pages, where N</text>
+  <text x="136" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">exceeds any plausible traversal</text>
+  <text x="136" y="130" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: a cursor that wraps</text>
+  <text x="136" y="160" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">stop and alert; never continue</text>
+  <rect x="268" y="24" width="244" height="152" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="268" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="390" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">repeated token</text>
+  <text x="390" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">remember the tokens seen in</text>
+  <text x="390" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">this traversal</text>
+  <text x="390" y="130" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: a token returning itself</text>
+  <text x="390" y="160" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">cheap: a set of hashes</text>
+  <rect x="522" y="24" width="244" height="152" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="522" y="24" width="244" height="152" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="644" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">record ceiling</text>
+  <text x="644" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">stop above a multiple of the</text>
+  <text x="644" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">source's known size</text>
+  <text x="644" y="130" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">catches: unbounded duplication</text>
+  <text x="644" y="160" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">also protects the disk</text>
+</svg>
+
+All three guards should end the run and raise, not skip and carry on. A traversal that has started repeating is not producing useful data, and continuing past the guard both wastes the source's capacity and buries the evidence of what went wrong under a large volume of duplicate records.
 
 ## Troubleshooting matrix
 

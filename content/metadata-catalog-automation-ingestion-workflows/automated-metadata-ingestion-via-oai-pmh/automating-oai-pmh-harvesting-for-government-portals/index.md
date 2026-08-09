@@ -30,6 +30,7 @@ The sequence below traces one incremental harvest cycle — reading saved state,
 <svg viewBox="0 0 760 372" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sequence of one incremental OAI-PMH harvest cycle: the harvester reads the last harvest timestamp from the state store, calls ListIdentifiers with from=last_ts against the agency repository, receives identifiers and a resumptionToken, issues GetRecord per new identifier, receives metadata records, then persists the new timestamp and token back to the state store; a footnote states that on token expiry the harvester reissues ListIdentifiers from the saved cursor" style="width:100%;max-width:760px;display:block;margin:1.5rem auto">
   <title>Incremental OAI-PMH Harvest Cycle</title>
   <desc>A sequence diagram with three lifelines — Harvester, State store, and Agency OAI-PMH repository. The harvester reads the last harvest timestamp from the state store, calls ListIdentifiers with from=last_ts against the repository, receives identifiers plus a resumptionToken, issues GetRecord for each new identifier, receives metadata records, then persists the new timestamp and token to the state store. On token expiry the harvester reissues ListIdentifiers from the saved cursor rather than resuming a stale token.</desc>
+  <rect x="0" y="0" width="760" height="372" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="oai-seq-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.65"/>
@@ -202,6 +203,7 @@ Watch for `badVerb`, `badArgument`, and `noRecordsMatch` codes; the first two al
 <svg viewBox="0 0 760 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="State machine for resumption-token handling. From the saved from-cursor the harvester enters Delta paging, looping while a token is present. A badResumptionToken or expired TTL moves it to Token expired, which discards the token and returns to the saved from-cursor. A 429 or 503 moves Delta paging to Rate-limited backoff, which returns to Delta paging once Retry-After elapses or escalates to Endpoint quarantined when consecutive errors cross the threshold; after cooldown the quarantined endpoint also returns to the saved from-cursor." style="width:100%;max-width:760px;display:block;margin:1.5rem auto">
   <title>Resumption-Token Handling State Machine</title>
   <desc>States: saved from-cursor, Delta paging, Token expired, Rate-limited (backoff), and Endpoint quarantined. Delta paging self-loops while a resumption token is present. A badResumptionToken or TTL expiry transitions to Token expired, which discards the token and reissues ListIdentifiers from the saved from-cursor. A 429 or 503 transitions to Rate-limited backoff, which returns to Delta paging after Retry-After elapses or escalates to Endpoint quarantined after the consecutive-error threshold is crossed; after a cooldown the quarantined endpoint resumes from the saved from-cursor.</desc>
+  <rect x="0" y="0" width="760" height="420" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="oai-sm-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.65"/>
@@ -275,6 +277,34 @@ harvest:
 ```
 
 Records that pass parsing flow into schema mapping and indexing; that downstream contract is defined in [CSW Catalog Schema Mapping & Validation](https://www.geospatialportal.org/metadata-catalog-automation-ingestion-workflows/csw-catalog-schema-mapping-validation/) and the search layer in [Search Indexing Optimization with Elasticsearch](https://www.geospatialportal.org/metadata-catalog-automation-ingestion-workflows/search-indexing-optimization-with-elasticsearch/).
+
+## What "done" means for a harvest run
+
+A harvest that finishes without raising an exception has not necessarily succeeded, and a government portal is precisely the setting where that distinction has consequences — a missing dataset is a service that citizens cannot find, and nobody notices because the page still loads. Define completion in terms the run can assert about itself rather than in terms of the absence of errors.
+
+<svg viewBox="0 0 790 226" role="img" aria-label="Four assertions that define a successful harvest run: the traversal reached the end of the source's record set, the number of records processed is within an expected range, the rejection ratio is below a threshold, and the watermark advanced. A run that raises no exception but fails any of these has not succeeded." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Four assertions that turn "no errors" into "succeeded"</title>
+  <desc>Four checks a harvest run makes about itself at completion, each with what its failure indicates.</desc>
+  <rect x="0" y="0" width="790" height="226" fill="var(--surface,#fff)"/>
+  <rect x="16" y="24" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <text x="28" y="52" font-size="12" font-weight="700" fill="currentColor">traversal completed</text>
+  <text x="290" y="52" font-size="11" fill="currentColor" opacity="0.88">the last page was reached, not merely many pages</text>
+  <text x="620" y="52" font-size="11" fill="currentColor" opacity="0.88">else: a silent truncation</text>
+  <rect x="16" y="78" width="758" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="28" y="106" font-size="12" font-weight="700" fill="currentColor">count in range</text>
+  <text x="290" y="106" font-size="11" fill="currentColor" opacity="0.88">records processed within a band of the usual figure</text>
+  <text x="620" y="106" font-size="11" fill="currentColor" opacity="0.88">else: a filter changed</text>
+  <rect x="16" y="132" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <text x="28" y="160" font-size="12" font-weight="700" fill="currentColor">rejection ratio low</text>
+  <text x="290" y="160" font-size="11" fill="currentColor" opacity="0.88">the proportion failing validation is unremarkable</text>
+  <text x="620" y="160" font-size="11" fill="currentColor" opacity="0.88">else: a schema moved</text>
+  <rect x="16" y="186" width="758" height="34" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="28" y="208" font-size="12" font-weight="700" fill="currentColor">watermark advanced</text>
+  <text x="290" y="208" font-size="11" fill="currentColor" opacity="0.88">and only after the traversal completed</text>
+  <text x="620" y="208" font-size="11" fill="currentColor" opacity="0.88">else: a gap opens</text>
+</svg>
+
+The second assertion is the cheapest early warning available. A source that normally yields a few hundred records and suddenly yields four has almost always changed something upstream — a set was renamed, a filter tightened, a permission narrowed — and the harvest itself cannot distinguish that from a genuinely quiet week. Comparing against the recent range turns it into a question somebody asks the source, on the day it happens.
 
 ## Verification
 

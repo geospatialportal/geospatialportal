@@ -32,6 +32,7 @@ The routing decision the configuration implements is: normalize coordinates, try
 <svg viewBox="0 0 960 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Tile fallback routing decision flow: a request is coordinate-normalized and sent to the primary upstream, then the proxy stratifies the response, serving 2xx tiles, passing 4xx straight to the client without retry, and diverting only 5xx and timeouts to the fallback upstream" style="width:100%;max-width:960px;display:block;margin:1.5rem auto">
   <title>Fallback Routing Decision Flow for Tile Requests</title>
   <desc>A z/x/y tile request is normalized for the TMS or WMTS Y-axis origin, then proxied to the primary upstream. The proxy evaluates the response code: a 2xx tile is served directly to the client; a 4xx is passed straight through with no retry so missing tiles fail fast; a 5xx or timeout is the only case diverted to the fallback upstream, which then serves the tile. Retry depth is capped at one.</desc>
+  <rect x="0" y="0" width="960" height="360" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="ft-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.55"/>
@@ -218,6 +219,48 @@ add_header X-Proxy-Routing "primary|fallback" always;
 
 Capture upstream timing, retry counts, and the fallback flag so activation is traceable in production. In Nginx, log `$upstream_response_time`, `$upstream_status`, and `$proxy_add_x_forwarded_for`. In HAProxy, set a `log-format` that emits `%{+Q}r` (request line) and `%ST` (status). In Envoy, configure `access_log` with `response_flags` so you can distinguish `UF` (upstream failure) from `RL` (rate limit) events. This logging is what turns Step 5's verification from guesswork into evidence.
 
+## Step 5 — Cap the retry budget so failover cannot amplify load
+
+Retries are the part of a fallback chain most likely to turn a small problem into an outage. Each retry is a new request against a system that is already struggling, and because the proxy retries per request rather than per client, the amplification factor is multiplicative across tiers: a single browser tile request that retries twice at the edge, against an upstream that itself retries twice, arrives at the renderer as up to four requests. At a few hundred tiles per second, a backend that dropped to half capacity now receives more traffic than it did when it was healthy.
+
+<svg viewBox="0 0 780 224" role="img" aria-label="Retry amplification across two proxy hops. One client tile request becomes two attempts at the edge proxy, and each of those becomes two attempts at the inner proxy, so four requests reach the renderer. Capping proxy_next_upstream_tries at two at the edge and disabling retries at the inner hop reduces the same request to two attempts total." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>How per-hop retries multiply into renderer load</title>
+  <desc>A fan-out tree showing one client request splitting into two edge attempts and four renderer attempts when both hops retry, next to a capped configuration where only the edge retries and the renderer sees two attempts.</desc>
+  <defs><marker id="ret-a" markerWidth="8" markerHeight="6" refX="7.4" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="780" height="224" fill="var(--surface,#fff)"/>
+  <text x="16" y="22" font-size="12" font-weight="700" fill="currentColor">Retries at every hop</text>
+  <text x="16" y="46" font-size="11" fill="currentColor" opacity="0.8">1 client request</text>
+  <path d="M120,42 L176,26" stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ret-a)" opacity="0.6"/>
+  <path d="M120,42 L176,58" stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ret-a)" opacity="0.6"/>
+  <text x="184" y="30" font-size="11" fill="currentColor" opacity="0.85">edge try 1</text>
+  <text x="184" y="62" font-size="11" fill="currentColor" opacity="0.85">edge try 2</text>
+  <path d="M250,26 L306,14" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <path d="M250,26 L306,38" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <path d="M250,58 L306,50" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <path d="M250,58 L306,74" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <rect x="316" y="4" width="150" height="82" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="316" y="4" width="150" height="82" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="391" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">4 renders</text>
+  <text x="391" y="54" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">for one tile</text>
+  <text x="391" y="72" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">on a saturated backend</text>
+  <text x="486" y="48" font-size="11" fill="currentColor" opacity="0.8">amplification x4</text>
+  <line x1="16" y1="108" x2="764" y2="108" stroke="currentColor" stroke-width="1" opacity="0.3"/>
+  <text x="16" y="134" font-size="12" font-weight="700" fill="currentColor">Retries capped at the edge only</text>
+  <text x="16" y="158" font-size="11" fill="currentColor" opacity="0.8">1 client request</text>
+  <path d="M120,154 L176,140" stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ret-a)" opacity="0.6"/>
+  <path d="M120,154 L176,170" stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ret-a)" opacity="0.6"/>
+  <text x="184" y="144" font-size="11" fill="currentColor" opacity="0.85">edge try 1</text>
+  <text x="184" y="174" font-size="11" fill="currentColor" opacity="0.85">edge try 2 (last)</text>
+  <path d="M276,140 L306,150" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <path d="M276,172 L306,164" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ret-a)" opacity="0.55"/>
+  <rect x="316" y="126" width="150" height="66" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="391" y="152" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">2 renders</text>
+  <text x="391" y="172" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">inner hop: retries off</text>
+  <text x="486" y="162" font-size="11" fill="currentColor" opacity="0.8">amplification x2, bounded</text>
+</svg>
+
+The rule is that exactly one hop owns retrying, and it is the outermost one that still knows about the tier list. Everything behind it fails fast and reports upward. In the Nginx configuration from step 2 that means `proxy_next_upstream_tries 2` at the public edge and `proxy_next_upstream off` on any internal proxy in front of a single renderer; in HAProxy it means `retries 1` with `option redispatch` at the frontend and `retries 0` on internal backends. Pair the cap with a timeout budget so the tries cannot each cost a long connect wait, and confirm the arithmetic holds by counting upstream requests during a drain test rather than by reading the configuration back.
+
 ## Verification
 
 Confirm the change took effect before shifting real traffic onto it.
@@ -244,6 +287,44 @@ Confirm the change took effect before shifting real traffic onto it.
    ```bash
    curl -sI "https://tiles.example.gov/tiles/3/4/2.png" | grep -i 'cache-control\|etag\|vary'
    ```
+
+## Watching the fallback rate as a first-class signal
+
+The fallback rate — the share of tile responses served by any tier other than the primary — is the single number that tells you whether this configuration is doing its job or hiding a problem. A rate pinned at zero means either everything is healthy or the fallback path is broken and nobody has noticed; a rate that drifts upward over days usually means the primary cache is being invalidated faster than the seeding pipeline can refill it, which is a capacity problem wearing a resilience problem's clothing. Neither is visible from uptime checks, because in both cases the portal returns tiles and returns them with HTTP 200.
+
+Emit the tier that served each response as a structured log field and a counter label, then alert on the shape of the curve rather than a single threshold. The bands below are a workable starting policy for a portal whose primary is a seeded cache.
+
+<svg viewBox="0 -4 612 264" role="img" aria-label="Four operating bands for the fallback rate. Below one percent is normal background noise. One to five percent is a warning band indicating cache gaps or a partially failed seed. Five to twenty-five percent means the primary is degraded and the secondary renderer is carrying real traffic. Above twenty-five percent means the primary is effectively down and the cold tier is at risk of saturation." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:612px;display:block;margin:1.5rem auto;">
+  <title>Fallback-rate bands and the action each one implies</title>
+  <desc>A vertical scale from zero to one hundred percent divided into four bands, each with a name, the likely cause, and the operational response.</desc>
+  <rect x="0" y="-4" width="612" height="264" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Share of tiles served by a non-primary tier</text>
+  <rect x="16" y="38" width="150" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.45"/>
+  <text x="91" y="58" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">&lt; 1%</text>
+  <text x="91" y="74" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">steady state</text>
+  <text x="186" y="58" font-size="11.5" fill="currentColor" opacity="0.85">expected background: evictions, seams between seed runs</text>
+  <text x="186" y="74" font-size="11.5" fill="currentColor" opacity="0.85">action: none — but assert it is non-zero, or the path is untested</text>
+  <rect x="16" y="92" width="150" height="44" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="16" y="92" width="150" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="91" y="112" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">1 – 5%</text>
+  <text x="91" y="128" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">warn</text>
+  <text x="186" y="112" font-size="11.5" fill="currentColor" opacity="0.85">cache gaps: a seed job failed, or an invalidation was too broad</text>
+  <text x="186" y="128" font-size="11.5" fill="currentColor" opacity="0.85">action: correlate with the seeding schedule before touching routing</text>
+  <rect x="16" y="146" width="150" height="44" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="146" width="150" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="91" y="166" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">5 – 25%</text>
+  <text x="91" y="182" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">degraded</text>
+  <text x="186" y="166" font-size="11.5" fill="currentColor" opacity="0.85">the secondary renderer is carrying production traffic it was not sized for</text>
+  <text x="186" y="182" font-size="11.5" fill="currentColor" opacity="0.85">action: page; check renderer queue depth before it becomes the next failure</text>
+  <rect x="16" y="200" width="150" height="44" rx="7" fill="var(--accent,#0d9488)" opacity="0.2"/>
+  <rect x="16" y="200" width="150" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="2" opacity="0.7"/>
+  <text x="91" y="220" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">&gt; 25%</text>
+  <text x="91" y="236" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.8">primary down</text>
+  <text x="186" y="220" font-size="11.5" fill="currentColor" opacity="0.85">the cold tier is one step away from saturation and simplified symbology</text>
+  <text x="186" y="236" font-size="11.5" fill="currentColor" opacity="0.85">action: shed load deliberately rather than letting the last tier collapse</text>
+</svg>
+
+Two refinements make the signal trustworthy. Compute the rate per layer as well as globally, because a single heavily-used basemap can hold the global figure near zero while a thematic layer fails completely. And exclude health-probe traffic from the numerator and denominator — probes deliberately hit every tier, so leaving them in gives every quiet portal a permanent baseline that masks the first real movement.
 
 ## Troubleshooting
 

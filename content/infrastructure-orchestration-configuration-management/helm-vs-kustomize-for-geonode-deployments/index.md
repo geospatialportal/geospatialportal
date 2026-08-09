@@ -19,6 +19,7 @@ The two tools answer the same question — "how do I produce environment-specifi
 <svg viewBox="0 0 960 470" role="img" aria-label="Comparison matrix of Helm's templating model and Kustomize's overlay model across parameterization, release lifecycle, secrets, extensibility, drift handling and GitOps fit for a multi-service GeoNode stack" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>Helm templating versus Kustomize overlays, dimension by dimension</title>
   <desc>A seven-row comparison matrix. Parameterization: Helm substitutes Go-template values from values.yaml, Kustomize patches and substitutes fields in a base with strategic merge and vars. Unit of reuse: Helm packages a versioned chart, Kustomize composes a base plus overlays. Release lifecycle: Helm tracks named releases with revision history and rollback, Kustomize has no release object and defers state to the apply tool. Secrets: Helm needs an external plugin or existingSecret reference, Kustomize has a built-in secretGenerator but still needs sealing at rest. Extensibility: Helm offers hooks and can install CRDs, Kustomize has no lifecycle hooks and relies on generators and transformers. Drift: Helm diff plugin compares release to live, Kustomize build piped to kubectl diff. GitOps: both are first-class in Argo CD and Flux.</desc>
+  <rect x="0" y="0" width="960" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <clipPath id="gp-hk-mtx-clip"><rect x="0" y="0" width="960" height="470" rx="12"/></clipPath>
     <marker id="gp-hk-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
@@ -153,6 +154,43 @@ patches:
 
 The trade-off is now visible. Helm centralizes every knob in a values tree, which is powerful for charts with dozens of parameters but pushes complex logic into template conditionals that are hard to review. Kustomize keeps each layer a literal manifest, which is trivially auditable, but expressing a value that must appear in five places (a shared image tag, say) means either a `replacements` block or repeating the patch. Neither is wrong; they optimize for different failure modes — Helm for breadth of configuration, Kustomize for transparency of output.
 
+## What each tool does when something goes wrong
+
+Comparisons of templating tools tend to be written from the perspective of authoring manifests, which is the activity that takes the least time in a deployment's life. The activity that takes the most is working out why the cluster does not look the way the repository says it should, and the two tools put you in very different positions for that.
+
+<svg viewBox="0 0 800 250" role="img" aria-label="How each tool answers three diagnostic questions. For what will change, one tool renders a diff against release history while the other renders manifests that must be diffed against the live cluster. For why a value is what it is, one requires tracing through template layers and value files while the other traces through overlay patches. For undoing a change, one has a first-class rollback to a previous release while the other reverts in version control and re-applies." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Three diagnostic questions, answered by each tool</title>
+  <desc>Three rows of question against two columns of tool, describing the mechanism each provides and the difficulty it leaves behind.</desc>
+  <rect x="0" y="0" width="800" height="250" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">QUESTION</text>
+  <text x="270" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">TEMPLATED RELEASES</text>
+  <text x="550" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">OVERLAY PATCHES</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="60" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="68" font-size="12" font-weight="700" fill="currentColor">What will this change?</text>
+  <text x="20" y="88" font-size="10.5" fill="currentColor" opacity="0.8">before applying</text>
+  <text x="270" y="68" font-size="11" fill="currentColor" opacity="0.88">diff against the recorded release</text>
+  <text x="270" y="88" font-size="11" fill="currentColor" opacity="0.78">history is stored in the cluster</text>
+  <text x="550" y="68" font-size="11" fill="currentColor" opacity="0.88">render, then diff against live objects</text>
+  <text x="550" y="88" font-size="11" fill="currentColor" opacity="0.78">no history beyond version control</text>
+  <rect x="16" y="110" width="768" height="60" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="136" font-size="12" font-weight="700" fill="currentColor">Why is this value set?</text>
+  <text x="20" y="156" font-size="10.5" fill="currentColor" opacity="0.8">during an incident</text>
+  <text x="270" y="136" font-size="11" fill="currentColor" opacity="0.88">trace template logic and value precedence</text>
+  <text x="270" y="156" font-size="11" fill="currentColor" opacity="0.78">hard when conditionals nest</text>
+  <text x="550" y="136" font-size="11" fill="currentColor" opacity="0.88">trace the patch chain for that field</text>
+  <text x="550" y="156" font-size="11" fill="currentColor" opacity="0.78">hard when overlays stack deep</text>
+  <rect x="16" y="178" width="768" height="60" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="204" font-size="12" font-weight="700" fill="currentColor">How do I undo it?</text>
+  <text x="20" y="224" font-size="10.5" fill="currentColor" opacity="0.8">at 2am</text>
+  <text x="270" y="204" font-size="11" fill="currentColor" opacity="0.88">roll back to the previous release</text>
+  <text x="270" y="224" font-size="11" fill="currentColor" opacity="0.78">one command, no repository access needed</text>
+  <text x="550" y="204" font-size="11" fill="currentColor" opacity="0.88">revert the commit and re-apply</text>
+  <text x="550" y="224" font-size="11" fill="currentColor" opacity="0.78">needs the pipeline to be working</text>
+</svg>
+
+The bottom row is worth weighing heavily for a small team. A rollback that depends on the pipeline is a rollback that is unavailable during the class of incident where the pipeline itself is implicated — a broken runner, an unreachable registry, an expired credential — which is not rare. A release-based rollback is available from a laptop with cluster access alone. That is not an argument that one model is better; it is an argument for knowing which recovery path you are relying on, and for rehearsing it in the state it will actually be needed in.
+
 ## Release lifecycle, rollback, and drift
 
 For a stateful stack, rollback behavior is not a convenience — it is a safety property, and the two tools diverge sharply here. Helm records each `helm upgrade` as a numbered revision, so recovering from a bad GeoServer config change is one command:
@@ -238,6 +276,40 @@ patches:
 ```
 
 This works either through Kustomize's native Helm chart inflation (shown above) or through Helm's own `--post-renderer` flag pointing at a Kustomize invocation. The upstream mechanics of both flows are documented in the [Helm documentation](https://helm.sh/docs/) and the [Kustomize reference](https://kubectl.docs.kubernetes.io/references/kustomize/), and either is a defensible foundation for the portal.
+
+## Layering is where both models get expensive
+
+Both tools stay comprehensible at two layers — a base and an environment — and both become difficult at four. The difficulty is the same in each case even though it wears different clothes: to know the effective value of a field, a reader must hold several files in their head at once and apply them in the correct order. Templated releases express that as value files overriding each other with conditionals in between; overlays express it as patches applied in sequence. Neither is more readable than the other at depth, and both produce the same failure, which is somebody adding a fifth layer because they cannot find where to change the fourth.
+
+<svg viewBox="0 0 790 230" role="img" aria-label="The cost of adding configuration layers. At one or two layers the effective value of a field is obvious. At three it requires care. At four or more the number of files to read grows and changes are made by adding another layer rather than editing an existing one, which compounds the problem." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Readability against layer count</title>
+  <desc>Four steps showing how many files must be read to know one field's value at one, two, three and four-plus layers, with the behaviour each depth encourages.</desc>
+  <rect x="0" y="0" width="790" height="230" fill="var(--surface,#fff)"/>
+  <rect x="16" y="34" width="176" height="82" rx="8" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <rect x="16" y="34" width="176" height="82" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="104" y="60" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">1 layer</text>
+  <text x="104" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">read one file</text>
+  <text x="104" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">no environments yet</text>
+  <rect x="204" y="34" width="176" height="82" rx="8" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="204" y="34" width="176" height="82" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="292" y="60" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">2 layers</text>
+  <text x="292" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">base plus environment</text>
+  <text x="292" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the sweet spot</text>
+  <rect x="392" y="34" width="176" height="82" rx="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="480" y="60" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">3 layers</text>
+  <text x="480" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">plus a region or tenant</text>
+  <text x="480" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">workable with discipline</text>
+  <rect x="580" y="34" width="194" height="82" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="677" y="60" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">4+ layers</text>
+  <text x="677" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">nobody predicts the value</text>
+  <text x="677" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">so a fifth layer gets added</text>
+  <text x="16" y="152" font-size="11.5" font-weight="700" fill="currentColor">Two habits that keep the depth honest</text>
+  <text x="16" y="174" font-size="11" fill="currentColor" opacity="0.85">1. Render the final manifests in the pipeline and commit them, so the effective configuration is readable without running a tool.</text>
+  <text x="16" y="196" font-size="11" fill="currentColor" opacity="0.85">2. Require a change to edit an existing layer, or to say why a new one is needed. Layer count only ever goes up by default.</text>
+  <text x="16" y="218" font-size="11" fill="currentColor" opacity="0.8">Rendered output is also what makes the two models comparable, and a hybrid tractable at all.</text>
+</svg>
+
+The first habit is worth adopting regardless of which tool wins the argument. A committed, rendered manifest set makes review meaningful — a reviewer sees the change to the cluster rather than the change to the template — and it turns any later question about what was deployed on a given date into a lookup rather than a reconstruction with the tooling of that era.
 
 ## Operational troubleshooting matrix
 

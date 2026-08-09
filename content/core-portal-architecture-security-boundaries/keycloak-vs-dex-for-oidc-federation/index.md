@@ -23,6 +23,7 @@ Both Keycloak and Dex speak OpenID Connect as defined by the [OpenID Foundation]
 <svg viewBox="0 0 960 470" role="img" aria-label="Comparison matrix of Keycloak and Dex across identity model, user administration, protocol brokering, resource footprint, high availability, Kubernetes fit, token customization, and configuration model" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>Keycloak versus Dex, row by row, as the OIDC federation layer</title>
   <desc>An eight-row comparison matrix. Identity model: Keycloak is a full standalone IdP with its own database; Dex is a stateless OIDC connector fronting an upstream source. User administration: Keycloak has an admin console and account API; Dex has none and delegates to the upstream. Protocol brokering: Keycloak brokers SAML, LDAP, and social login; Dex brokers via connectors including LDAP, SAML, and OIDC. Resource footprint: Keycloak runs a JVM needing hundreds of megabytes; Dex is a small Go binary in tens of megabytes. High availability: Keycloak clusters with a shared database and Infinispan; Dex scales as stateless replicas with storage in Kubernetes CRDs or etcd. Kubernetes fit: Keycloak uses an operator and StatefulSet; Dex is cloud-native and declarative by design. Token customization: Keycloak has rich mappers and scriptable claims; Dex offers connector-driven claim passthrough. Configuration: Keycloak is console-plus-import; Dex is a single declarative config file.</desc>
+  <rect x="0" y="0" width="960" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <clipPath id="gp-kd-clip"><rect x="0" y="0" width="960" height="470" rx="12"/></clipPath>
     <marker id="gp-kd-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
@@ -105,6 +106,43 @@ The rows above expand into a concrete operating profile. Read them as a set of t
 
 **Maintenance burden.** Keycloak ships frequent releases with occasional breaking migrations to its database schema and admin API; upgrades are a planned event. Dex changes slowly and carries almost no state to migrate. Weigh this against the capability you gain — a portal that needs Keycloak's features will accept its upkeep.
 
+## What each option costs you to operate
+
+Feature tables under-describe the real difference between these two, which is not capability but operational surface. Keycloak is a system you run: it holds state, it has a database, it has an upgrade path with schema migrations, and it owns user accounts that people will lock themselves out of at 4pm on a Friday. Dex is a system you configure: it holds no user state, its "upgrade" is replacing a container image, and it cannot lock anyone out because it never had their password. Both of those profiles are appropriate — for different teams and different obligations.
+
+<svg viewBox="0 0 800 274" role="img" aria-label="Operational surface comparison. Keycloak owns a database, user accounts, sessions and an upgrade path with schema migrations, and requires backup, restore rehearsal and account-recovery procedures. Dex holds no durable state and brokers to an upstream directory, so its failure mode is a login outage rather than data loss, but every account question belongs to the upstream directory that must already exist." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Operational surface: what you take on with each identity component</title>
+  <desc>Two columns listing durable state, failure mode, upgrade profile, and the runbooks each option obliges the team to write and rehearse.</desc>
+  <rect x="0" y="0" width="800" height="274" fill="var(--surface,#fff)"/>
+  <rect x="14" y="18" width="380" height="242" rx="9" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <rect x="14" y="18" width="380" height="242" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.55"/>
+  <text x="204" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Keycloak — a system you run</text>
+  <line x1="34" y1="56" x2="374" y2="56" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="34" y="80" font-size="11" font-weight="700" fill="currentColor">durable state</text>
+  <text x="34" y="98" font-size="11" fill="currentColor" opacity="0.85">users, credentials, sessions, realm config</text>
+  <text x="34" y="126" font-size="11" font-weight="700" fill="currentColor">failure mode</text>
+  <text x="34" y="144" font-size="11" fill="currentColor" opacity="0.85">data loss is possible — backups matter</text>
+  <text x="34" y="172" font-size="11" font-weight="700" fill="currentColor">upgrades</text>
+  <text x="34" y="190" font-size="11" fill="currentColor" opacity="0.85">schema migrations, tested in staging first</text>
+  <text x="34" y="218" font-size="11" font-weight="700" fill="currentColor">runbooks you now own</text>
+  <text x="34" y="236" font-size="11" fill="currentColor" opacity="0.85">restore rehearsal · account recovery · key</text>
+  <text x="34" y="252" font-size="11" fill="currentColor" opacity="0.85">rotation · session revocation</text>
+  <rect x="406" y="18" width="380" height="242" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.5"/>
+  <text x="596" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Dex — a system you configure</text>
+  <line x1="426" y1="56" x2="766" y2="56" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="426" y="80" font-size="11" font-weight="700" fill="currentColor">durable state</text>
+  <text x="426" y="98" font-size="11" fill="currentColor" opacity="0.85">none worth backing up — brokers upstream</text>
+  <text x="426" y="126" font-size="11" font-weight="700" fill="currentColor">failure mode</text>
+  <text x="426" y="144" font-size="11" fill="currentColor" opacity="0.85">login outage, never data loss</text>
+  <text x="426" y="172" font-size="11" font-weight="700" fill="currentColor">upgrades</text>
+  <text x="426" y="190" font-size="11" fill="currentColor" opacity="0.85">replace the image; config is the contract</text>
+  <text x="426" y="218" font-size="11" font-weight="700" fill="currentColor">runbooks you now own</text>
+  <text x="426" y="236" font-size="11" fill="currentColor" opacity="0.85">connector failover · claim mapping changes</text>
+  <text x="426" y="252" font-size="11" fill="currentColor" opacity="0.85">— account questions go upstream</text>
+</svg>
+
+Read the bottom row of each column as the actual decision. Choosing Keycloak means committing to rehearse a restore, because an identity provider whose backup has never been restored is an outage with no upper bound: nobody can log in and nobody can prove who anyone is. Choosing Dex means committing to an upstream directory that already exists and is already someone's responsibility — which is usually true in a government agency and usually false in a small municipal team that was going to use the portal as its first user store.
+
 ## When Keycloak fits
 
 Choose Keycloak when the portal must be a full standalone identity provider. Reach for it when the agency wants to manage users itself — onboarding external contractors and inter-agency partners who have no account in any existing directory, enforcing its own MFA and password policy, and running self-service credential recovery. Keycloak also wins when you need protocol brokering as a first-class feature: bridging a legacy SAML provider, an LDAP directory, and modern OIDC clients through one issuer, optionally normalizing all of them into a single realm. Its rich token customization matters when downstream services demand computed claims, audience scoping, or fine-grained attribute release that a passthrough connector cannot express. Portals that consume those claims for tenant isolation should design them alongside [Implementing RBAC for Multi-Tenant GIS Portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/), because the claim shape and the authorization model have to agree. The canonical reference for realm, client, and mapper configuration is the [Keycloak server administration documentation](https://www.keycloak.org/documentation).
@@ -140,6 +178,37 @@ location /geoserver/ {
 ```
 
 Because the validation contract is identical across providers, the gateway configuration barely changes if you migrate from Dex to Keycloak later — you swap the discovery URL and audience, not the enforcement logic. Getting the trust boundaries and header forwarding right at this tier is the same work described in [Security Boundary Mapping for OGC Services](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/security-boundary-mapping-for-ogc-services/), and it is what turns a federated login into an enforced authorization decision at every OGC request. The two companion guides below take the concrete GeoNode integration one layer deeper.
+
+## Token lifetime is the setting that will bite you
+
+Whichever provider is chosen, the configuration most likely to cause a production complaint is not the client secret or the redirect URI — those fail loudly and immediately. It is the token lifetime, which fails quietly and at the worst possible moment: mid-upload, mid-edit, or halfway through a long-running export. Geospatial sessions are unusually long. An analyst digitising features works for an hour without a page load; a bulk upload of a large raster runs past any sensible access-token lifetime; a WFS-T transaction started before expiry finishes after it.
+
+<svg viewBox="0 0 800 232" role="img" aria-label="Three session shapes against a fifteen-minute access token lifetime. A short catalogue browse finishes well inside one token. A digitising session spans several token lifetimes and needs silent refresh to survive. A bulk upload holds a single request across an expiry boundary, which no refresh can rescue unless the credential is exchanged before the request starts." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Session shapes against token expiry</title>
+  <desc>A time axis marked with token expiry boundaries, and three activity bars: a short browse, a long digitising session crossing several boundaries, and a single long-running upload crossing one boundary inside one request.</desc>
+  <rect x="0" y="0" width="800" height="232" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Access-token lifetime, drawn against how the portal is really used</text>
+  <g stroke="currentColor" stroke-width="1.3" stroke-dasharray="4 5" opacity="0.45">
+    <line x1="200" y1="40" x2="200" y2="208"/><line x1="384" y1="40" x2="384" y2="208"/>
+    <line x1="568" y1="40" x2="568" y2="208"/><line x1="752" y1="40" x2="752" y2="208"/>
+  </g>
+  <text x="200" y="36" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">expiry</text>
+  <text x="384" y="36" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">expiry</text>
+  <text x="568" y="36" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">expiry</text>
+  <text x="752" y="36" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">expiry</text>
+  <rect x="30" y="52" width="120" height="30" rx="6" fill="var(--accent,#0d9488)" opacity="0.35"/>
+  <text x="30" y="100" font-size="11" font-weight="600" fill="currentColor">Catalogue browse</text>
+  <text x="30" y="116" font-size="10.5" fill="currentColor" opacity="0.8">fits inside one token — nothing to do</text>
+  <rect x="30" y="132" width="700" height="30" rx="6" fill="var(--accent,#0d9488)" opacity="0.22"/>
+  <text x="30" y="180" font-size="11" font-weight="600" fill="currentColor">Digitising session</text>
+  <text x="30" y="196" font-size="10.5" fill="currentColor" opacity="0.8">crosses three boundaries — survives only with silent refresh and a refresh-token</text>
+  <text x="30" y="212" font-size="10.5" fill="currentColor" opacity="0.8">lifetime longer than the working day</text>
+  <rect x="300" y="86" width="290" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.7"/>
+  <text x="598" y="80" font-size="10.5" font-weight="600" fill="currentColor">one long upload, one credential</text>
+  <text x="598" y="96" font-size="10.5" fill="currentColor" opacity="0.8">refresh cannot help mid-request</text>
+</svg>
+
+Two settings resolve most of this. Give the access token a short life — minutes — because it is the credential that travels and the one that gets logged; give the refresh token a life longer than a working day so an editing session survives lunch; and make the client refresh silently rather than redirecting, so a user mid-edit is never bounced to a login screen and back with unsaved geometry. For the long-running request in the third row, no refresh strategy helps: the credential was taken at the start and the request outlives it. Those jobs should authenticate as a service identity with its own short-lived credential obtained immediately before the call, not as the human who started them — which is also the honest answer for auditing, since the portal genuinely did the work, on that person's behalf, at a time they were not present.
 
 ## Operational troubleshooting matrix
 

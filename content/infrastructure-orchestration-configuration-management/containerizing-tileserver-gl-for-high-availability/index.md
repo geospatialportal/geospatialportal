@@ -17,6 +17,7 @@ The high-availability topology below keeps the rendering tier stateless — asse
 <svg viewBox="0 0 860 430" role="img" aria-label="High-availability TileServer GL topology: a map client hits a caching reverse proxy, cache misses fan out to a horizontally scaled stateless renderer fleet that mounts read-only assets and queries PostGIS for dynamic features" xmlns="http://www.w3.org/2000/svg" style="max-width:860px;width:100%;height:auto;font-family:inherit">
   <title>High-availability topology for a containerized TileServer GL fleet</title>
   <desc>A map client sends tile requests to a reverse proxy backed by a Redis or Varnish cache, which returns cached tiles directly. On a cache miss the proxy forwards the request to a horizontally autoscaled TileServer GL fleet of three stateless renderer pods. The pods mount styles, fonts, sprites, and MBTiles from a read-only asset volume and reach across to a PostGIS database only for dynamic feature rendering. Any pod can be terminated and replaced because no pod holds durable state.</desc>
+  <rect x="0" y="0" width="860" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-ha-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-ha-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -30,10 +31,10 @@ The high-availability topology below keeps the rendering tier stateless — asse
     <path d="M672,238 L706,198" stroke="currentColor" stroke-width="1.6" marker-end="url(#gp-ha-arrow)"/>
   </g>
   <text x="176" y="198" text-anchor="middle" font-size="9.5" fill="currentColor">request</text>
-  <text x="176" y="238" text-anchor="middle" font-size="9.5" fill="var(--accent,#0d9488)">cached tile</text>
-  <text x="404" y="178" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">cache miss</text>
+  <text x="176" y="238" text-anchor="middle" font-size="9.5" fill="var(--accent,#0d9488)">hit</text>
+  <text x="404" y="178" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">miss</text>
   <text x="556" y="324" text-anchor="start" font-size="9.5" fill="var(--accent,#0d9488)">read-only mount</text>
-  <text x="690" y="222" text-anchor="middle" font-size="9.5" fill="currentColor">dynamic features</text>
+  <text x="678" y="222" text-anchor="middle" font-size="9.5" fill="currentColor">features</text>
   <!-- nodes -->
   <g text-anchor="middle">
     <rect x="24" y="176" width="130" height="72" rx="9" fill="var(--surface,#fff)" stroke="currentColor" stroke-width="1.5"/>
@@ -211,6 +212,7 @@ TileServer GL has no native multi-tenant authorization model, so the API boundar
 <svg viewBox="0 0 840 360" role="img" aria-label="Token flow for a tile request: the edge proxy validates the client JWT, checks tenant scope, strips the client Authorization header, and injects a signed tenant context, so the renderer behind the trust boundary trusts only that header" xmlns="http://www.w3.org/2000/svg" style="max-width:840px;width:100%;height:auto;font-family:inherit">
   <title>Authentication and trust boundary for a tile request</title>
   <desc>A map client sends a request carrying an OIDC bearer token to the edge proxy. The proxy performs four enforcement steps in order: validate the JWT, check the tenant scope from its claims, strip the client Authorization header, and inject a signed X-Tenant-Id and X-Style-Scope header. A dashed trust boundary separates the proxy from the internal tier. Across the boundary the proxy forwards a tenant-scoped request to a cache keyed on the tenant claim plus the URI, and on a miss to a renderer pod that trusts only the injected header and restricts which styles and data paths the tenant may reach. The renderer never sees raw client credentials.</desc>
+  <rect x="0" y="0" width="840" height="360" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-tok-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-tok-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -227,7 +229,7 @@ TileServer GL has no native multi-tenant authorization model, so the API boundar
     <path d="M600,150 L600,196" stroke="currentColor" stroke-width="1.6" marker-end="url(#gp-tok-arrow)"/>
   </g>
   <text x="187" y="142" text-anchor="middle" font-size="9.5" fill="currentColor">bearer</text>
-  <text x="489" y="92" text-anchor="middle" font-size="9.5" fill="var(--accent,#0d9488)">X-Tenant-Id · no creds</text>
+  <text x="489" y="92" text-anchor="middle" font-size="9.5" fill="var(--accent,#0d9488)">no creds</text>
   <text x="610" y="180" text-anchor="start" font-size="9.5" fill="currentColor">miss</text>
   <!-- nodes -->
   <g text-anchor="middle">
@@ -314,6 +316,52 @@ deploy-gitops:
 ```
 
 Two practices keep this honest in production. First, the deploy stage commits an image digest to a Git-tracked manifest and lets the GitOps reconciler apply it — there is no imperative `kubectl apply` from CI, so the live cluster's state always equals what is in version control and drift is detectable as a diff. Second, the reconciler runs continuously: if someone edits the running Deployment by hand, the next reconcile loop reverts it to the committed manifest, which is what makes "the renderer is stateless and reproducible" an enforced property rather than an aspiration.
+
+## Start-up Time Is the Real Availability Number
+
+For a stateless fleet, availability is decided less by how reliably a pod runs than by how quickly a replacement becomes useful. Every autoscaling event, every node drain, every rolling update, and every crash recovery is paid for at the same price: the interval between a pod being scheduled and it serving its first correct tile. Teams optimise steady-state render latency for weeks and leave a ninety-second cold start untouched, then discover that the fleet cannot scale fast enough to meet a traffic spike and that a node replacement removes capacity for longer than the spike lasts.
+
+The interval decomposes into four parts, and they have very different fixes.
+
+<svg viewBox="0 0 800 252" role="img" aria-label="The four components of cold start for a tile renderer: image pull, process boot, asset and style loading, and cache warming. Each is shown with its typical duration, what makes it slow, and the specific remedy, ending with the readiness probe that must not pass until the pod can actually serve a tile." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Cold start, broken into the four intervals you can actually shorten</title>
+  <desc>Four sequential segments — image pull, process boot, asset load, cache warm — each annotated with the dominant cost and its remedy, with a note that readiness must gate on serving a real tile.</desc>
+  <defs><marker id="cs-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="800" height="252" fill="var(--surface,#fff)"/>
+  <rect x="14" y="34" width="188" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.18"/>
+  <rect x="14" y="34" width="188" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="108" y="62" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">image pull</text>
+  <rect x="206" y="34" width="150" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="206" y="34" width="150" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="281" y="62" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">process boot</text>
+  <rect x="360" y="34" width="200" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <rect x="360" y="34" width="200" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="460" y="62" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">assets and styles</text>
+  <rect x="564" y="34" width="222" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="564" y="34" width="222" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="675" y="62" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">first tiles served slowly</text>
+  <text x="108" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">dominated by layer size</text>
+  <text x="108" y="120" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">and registry distance</text>
+  <text x="108" y="146" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">fix: smaller image,</text>
+  <text x="108" y="162" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">local registry mirror</text>
+  <text x="281" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">runtime init, config</text>
+  <text x="281" y="120" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">parsing</text>
+  <text x="281" y="146" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">fix: usually already</text>
+  <text x="281" y="162" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">small — measure first</text>
+  <text x="460" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">fonts, sprites, style compile,</text>
+  <text x="460" y="120" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">opening large tile archives</text>
+  <text x="460" y="146" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">fix: read-only mount already</text>
+  <text x="460" y="162" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">present on the node</text>
+  <text x="675" y="104" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">page cache is empty, so early</text>
+  <text x="675" y="120" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">reads hit disk</text>
+  <text x="675" y="146" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">fix: ramp traffic in rather</text>
+  <text x="675" y="162" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor">than switching it on</text>
+  <line x1="14" y1="196" x2="786" y2="196" stroke="currentColor" stroke-width="1" opacity="0.3"/>
+  <text x="16" y="220" font-size="11.5" font-weight="700" fill="currentColor">Readiness must gate on a real tile</text>
+  <text x="16" y="238" font-size="11" fill="currentColor" opacity="0.85">A probe that returns healthy as soon as the port is open admits traffic during the third and fourth</text>
+</svg>
+
+The fourth segment is the one that misleads. A pod that has finished loading is not yet a pod that performs like its neighbours, because the operating system's page cache holds none of the tile archive it is about to read. Sending it a full share of traffic immediately produces a burst of slow responses attributed to "the new pod being unhealthy" when it is simply cold. Ramping traffic — a brief lower weight, or a readiness probe that renders a handful of representative tiles before reporting ready — converts that from a visible latency spike into a few seconds of one pod working quietly on its own behalf.
 
 ## Operational Troubleshooting and Observability
 

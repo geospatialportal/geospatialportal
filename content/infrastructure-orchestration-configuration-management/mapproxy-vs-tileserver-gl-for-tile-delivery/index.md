@@ -17,6 +17,7 @@ This comparison sits within the [Infrastructure Orchestration & Configuration Ma
 <svg viewBox="0 0 960 470" role="img" aria-label="Two tile-delivery data planes side by side: MapProxy pulls from any WMS or WMTS source, pre-renders raster tiles, and serves them to raster clients, while TileServer GL reads vector MBTiles or PMTiles and serves MVT tiles that a GL client renders and styles in the browser" xmlns="http://www.w3.org/2000/svg" style="max-width:960px;width:100%;height:auto;font-family:inherit">
   <title>MapProxy raster-caching path versus TileServer GL vector-tile path</title>
   <desc>On the left, MapProxy sits between heterogeneous upstream WMS and WMTS services and raster clients. It reprojects and pre-renders image tiles into a shared cache backend, then a load balancer fans PNG and JPEG tiles out to OpenLayers and Leaflet clients that render server-styled images. On the right, TileServer GL reads a vector MBTiles or PMTiles archive, serves Mapbox Vector Tiles from a stateless process, and a MapLibre GL client downloads the vector tiles plus a style JSON and renders and styles them on the GPU in the browser.</desc>
+  <rect x="0" y="0" width="960" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-tsvs-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-tsvs-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -102,6 +103,39 @@ With MapProxy, styling lives upstream. The WMS source decides the cartography, M
 
 TileServer GL exposes the full MapLibre GL style specification. One vector tile set can drive a light theme, a dark theme, a print theme, and a data-driven choropleth simultaneously, each defined in a JSON style document and switched instantly in the browser. Interactive features — hover states, zoom-dependent labels, feature filtering, 3D extrusion — become client configuration rather than server round-trips. When the product requirement is rich, interactive, restyleable cartography, this is decisive; the [MapLibre documentation](https://maplibre.org/) is the reference for the style spec and GL client.
 
+## Where the work happens: server pixels versus client rendering
+
+The split between these two systems is ultimately a decision about which machine does the drawing, and that decision moves cost between budgets you control and budgets you do not. Serving pre-rendered rasters means the server spends CPU once per tile and the client spends almost nothing: any browser, any device, any age of hardware displays the map identically because the pixels arrived finished. Serving vector tiles means the server ships compact geometry and the client spends CPU and memory turning it into pixels on every pan and zoom — which is free for you and not free for a field officer on a five-year-old tablet over a mobile connection.
+
+<svg viewBox="0 0 800 268" role="img" aria-label="A comparison of where work happens in raster and vector tile delivery. For raster tiles the server renders each tile once, the payload is a fixed-size image, and the client only displays it, so styling changes require a re-render and re-seed. For vector tiles the server slices geometry once, the payload is smaller and reusable across styles, and the client rasterises continuously, so styling changes are a client-side update but old devices struggle." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Which machine draws the map, and what that costs each side</title>
+  <desc>Two columns, raster and vector, each split into server work, what crosses the network, and client work, with the consequence for styling changes and for low-powered devices.</desc>
+  <rect x="0" y="0" width="800" height="268" fill="var(--surface,#fff)"/>
+  <rect x="14" y="20" width="380" height="234" rx="9" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <rect x="14" y="20" width="380" height="234" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.55"/>
+  <text x="204" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Pre-rendered rasters</text>
+  <text x="34" y="76" font-size="11" font-weight="700" fill="currentColor">server</text>
+  <text x="34" y="94" font-size="11" fill="currentColor" opacity="0.85">renders every tile once, then never again</text>
+  <text x="34" y="110" font-size="11" fill="currentColor" opacity="0.85">CPU spent up front, at seed time</text>
+  <text x="34" y="140" font-size="11" font-weight="700" fill="currentColor">network</text>
+  <text x="34" y="158" font-size="11" fill="currentColor" opacity="0.85">fixed-size image per tile, highly cacheable</text>
+  <text x="34" y="188" font-size="11" font-weight="700" fill="currentColor">client</text>
+  <text x="34" y="206" font-size="11" fill="currentColor" opacity="0.85">displays it — works on any device</text>
+  <text x="34" y="236" font-size="11" fill="currentColor" opacity="0.85">restyling means re-rendering the archive</text>
+  <rect x="406" y="20" width="380" height="234" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.5"/>
+  <text x="596" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Vector tiles</text>
+  <text x="426" y="76" font-size="11" font-weight="700" fill="currentColor">server</text>
+  <text x="426" y="94" font-size="11" fill="currentColor" opacity="0.85">slices geometry once, style-independent</text>
+  <text x="426" y="110" font-size="11" fill="currentColor" opacity="0.85">one archive serves every style</text>
+  <text x="426" y="140" font-size="11" font-weight="700" fill="currentColor">network</text>
+  <text x="426" y="158" font-size="11" fill="currentColor" opacity="0.85">smaller payloads, variable with feature density</text>
+  <text x="426" y="188" font-size="11" font-weight="700" fill="currentColor">client</text>
+  <text x="426" y="206" font-size="11" fill="currentColor" opacity="0.85">rasterises on every frame — needs a capable GPU</text>
+  <text x="426" y="236" font-size="11" fill="currentColor" opacity="0.85">restyling is a config change, live</text>
+</svg>
+
+The variability in the vector payload row is the operational surprise. A raster tile has a predictable size whatever it contains, so capacity planning is arithmetic. A vector tile's size tracks feature density, so a tile over open countryside is a few kilobytes and a tile over a dense city centre with building footprints and address points can be two orders of magnitude larger — and it is exactly the dense tiles that the most users request. Simplification and per-zoom feature filtering are therefore not polish but a requirement, and they must be verified at the densest part of the extent rather than at a sampled average.
+
 ## Caching, seeding, and delivery
 
 Both servers cache, but they cache different things. MapProxy's cache is a warmable store of finished tiles: you pre-seed hot extents so the first user of a busy area never triggers an expensive upstream render, and you back the cache with S3 or Redis so a fleet of stateless replicas shares warmth. Seeding is an operational lever you schedule and tune; the [MapProxy documentation](https://mapproxy.org/) covers seed configuration and cache backends in depth.
@@ -114,6 +148,41 @@ The scaling stories differ in where the work lands. MapProxy spends server CPU o
 
 To ground these trade-offs in numbers for your own layers and hardware, do not trust vendor claims — measure. The companion page [Benchmarking Tile Latency with k6](https://www.geospatialportal.org/infrastructure-orchestration-configuration-management/mapproxy-vs-tileserver-gl-for-tile-delivery/benchmarking-tile-latency-with-k6/) walks through a load test that drives randomized tiles at both servers and reports p95/p99 latency for cache-cold and cache-warm runs, which is the only honest way to size either tier.
 
+## How each option behaves when the data changes
+
+Publishing cadence separates these two systems more sharply than raw performance does, because the cost of an update is asymmetric. Changing a raster archive means re-rendering every affected tile at every affected zoom, and the affected set is larger than intuition suggests: a single edited parcel boundary invalidates one tile at zoom 18, four at 19, and sixteen at 20, plus the shallower tiles that contain it. Changing a vector archive means re-slicing the affected features, once, at whatever zoom range they are published for — and changing only the appearance means changing a style file and nothing else.
+
+<svg viewBox="0 0 800 234" role="img" aria-label="The cost of three kinds of change under each delivery model. A style-only change costs a full re-render and re-seed for rasters but only a style file update for vector tiles. A small geometry edit invalidates a pyramid of raster tiles but only the affected vector tiles. A full dataset replacement is expensive for both, but the vector re-slice is bounded by feature count while the raster re-seed is bounded by tile count." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Cost of a change, by kind of change and delivery model</title>
+  <desc>Three rows of change type against two columns of delivery model, giving the work each combination requires and how long it typically takes.</desc>
+  <rect x="0" y="0" width="800" height="234" fill="var(--surface,#fff)"/>
+  <text x="20" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">CHANGE</text>
+  <text x="270" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">RASTER ARCHIVE</text>
+  <text x="540" y="26" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">VECTOR ARCHIVE</text>
+  <line x1="16" y1="36" x2="784" y2="36" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="44" width="768" height="56" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="68" font-size="12" font-weight="700" fill="currentColor">Restyle only</text>
+  <text x="20" y="88" font-size="10.5" fill="currentColor" opacity="0.8">new colours, new labels</text>
+  <text x="270" y="68" font-size="11" fill="currentColor" opacity="0.88">re-render and re-seed everything</text>
+  <text x="270" y="88" font-size="11" fill="currentColor" opacity="0.78">hours to days</text>
+  <text x="540" y="68" font-size="11" fill="currentColor" opacity="0.88">publish a style file</text>
+  <text x="540" y="88" font-size="11" fill="currentColor" opacity="0.78">seconds, no archive touched</text>
+  <rect x="16" y="108" width="768" height="56" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="132" font-size="12" font-weight="700" fill="currentColor">Small edit</text>
+  <text x="20" y="152" font-size="10.5" fill="currentColor" opacity="0.8">one parcel, one road</text>
+  <text x="270" y="132" font-size="11" fill="currentColor" opacity="0.88">invalidate a pyramid: 1 · 4 · 16 tiles</text>
+  <text x="270" y="152" font-size="11" fill="currentColor" opacity="0.78">plus every shallower tile containing it</text>
+  <text x="540" y="132" font-size="11" fill="currentColor" opacity="0.88">re-slice the affected tiles only</text>
+  <text x="540" y="152" font-size="11" fill="currentColor" opacity="0.78">bounded by features, not pixels</text>
+  <rect x="16" y="172" width="768" height="52" rx="7" fill="var(--accent,#0d9488)" opacity="0.07"/>
+  <text x="20" y="196" font-size="12" font-weight="700" fill="currentColor">Full reload</text>
+  <text x="20" y="216" font-size="10.5" fill="currentColor" opacity="0.8">new annual dataset</text>
+  <text x="270" y="204" font-size="11" fill="currentColor" opacity="0.88">expensive — plan a window and a fallback</text>
+  <text x="540" y="204" font-size="11" fill="currentColor" opacity="0.88">expensive, but style stays valid throughout</text>
+</svg>
+
+Read the first row as the decision rule for portals whose cartography is still evolving. If the map's appearance is expected to change more than once a quarter — a new accessibility palette, a print variant, a themed view for a public campaign — the raster path spends its life re-seeding, and each re-seed is a window during which the archive is partly old and partly new. If instead the cartography is settled and the data is the thing that moves, the raster path's fixed per-tile cost and universal client support are genuine advantages, and the seeding work becomes a predictable scheduled job rather than a recurring project. Portals that need both usually reach the hybrid topology described below for exactly this reason: a settled basemap as rasters, and the thematic layers that change with policy as vectors.
+
 ## When MapProxy fits
 
 Reach for MapProxy when the sources you must serve are existing WMS/WMTS services and you cannot or will not rebuild them into vector tiles; when clients need multiple projections or non-Mercator grids; when the cartography is authoritative and server-baked rasters are acceptable; and when you want a caching layer that fronts a GeoServer to absorb read traffic without touching the database. Government and agency portals with heterogeneous legacy raster catalogs are the archetype — MapProxy meets the data where it already lives.
@@ -125,6 +194,14 @@ Reach for TileServer GL when the product is an interactive, restyleable web map 
 ## A hybrid delivery topology
 
 The mature answer is frequently both, split by layer type rather than chosen wholesale. Serve interactive, Web-Mercator vector layers — basemaps, points of interest, boundaries the user filters and restyles — from TileServer GL, and serve authoritative or multi-projection raster layers — orthoimagery, scanned maps, legacy agency WMS — from MapProxy. A single reverse proxy fronts both under one origin so the browser sees a coherent API, and both tiers share the same load balancer, TLS termination, rate limiting, and observability. This mirrors the general split articulated in the portal architecture comparison: a stateless, read-optimized delivery plane, composed here of two specialized servers each doing what it is best at, in front of the same governed data core.
+
+## The consumers you did not design for
+
+A public portal's tile endpoint acquires consumers nobody planned: a desktop GIS project file that a planning officer saved four years ago, an embedded map in a parish council website, a mobile application built by a contractor whose engagement ended, a print pipeline that fetches tiles to compose an A0 wall map. These consumers do not read release notes, do not upgrade, and will not tell you they exist until they break — and they are disproportionately affected by a change in delivery model, because a raster endpoint is consumable by anything that speaks WMS or XYZ while a vector endpoint requires a client capable of styling.
+
+That asymmetry belongs in the decision. Moving a settled public basemap from rasters to vectors is not only a technology change; it is a compatibility break for every consumer that cannot render a style, and the ones that cannot are exactly the long-lived, unattended integrations that make a portal useful to an agency. The practical mitigation is to keep a raster endpoint alive as a rendered view of the same vector source, so modern clients get the small, restylable payloads and everything else keeps working unchanged. That costs a rendering tier you would otherwise have retired, which is a real and ongoing expense — and it is usually cheaper than discovering, from a complaint two districts away, that a statutory map has been blank for a month.
+
+Before any migration, measure the shape of the existing consumers rather than assuming: group a month of access logs by user agent and referrer, and be prepared to find that a meaningful share of traffic comes from clients you have never heard of.
 
 ## Recommendation
 

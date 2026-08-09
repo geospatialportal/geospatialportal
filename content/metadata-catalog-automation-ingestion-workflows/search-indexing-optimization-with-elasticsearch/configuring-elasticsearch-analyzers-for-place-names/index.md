@@ -27,9 +27,10 @@ Confirm the following before editing index settings. Each maps to a recurring ca
 
 The core idea is a split-analyzer field. At index time you generate accent-folded, synonym-expanded terms plus edge-ngram prefixes so the inverted index already holds every substring a user might type. At query time you run a lighter analyzer that folds accents and applies synonyms but does *not* re-emit ngrams, so a query matches the stored prefixes instead of exploding into more of them.
 
-<svg viewBox="0 0 780 300" role="img" aria-label="Token pipeline for a place-name analyzer. A raw place name enters a character filter that strips punctuation, is split by a tokenizer, then passes through lowercase, ASCII-folding, synonym, and edge n-gram token filters in order, emitting the indexed terms shown at the right." xmlns="http://www.w3.org/2000/svg" style="max-width:760px;width:100%;height:auto;font-family:inherit;display:block;margin:1.5rem auto">
+<svg viewBox="-2 54 784 192" role="img" aria-label="Token pipeline for a place-name analyzer. A raw place name enters a character filter that strips punctuation, is split by a tokenizer, then passes through lowercase, ASCII-folding, synonym, and edge n-gram token filters in order, emitting the indexed terms shown at the right." xmlns="http://www.w3.org/2000/svg" style="max-width:784px;width:100%;height:auto;font-family:inherit;display:block;margin:1.5rem auto">
   <title>Place-name analyzer token pipeline</title>
   <desc>A left-to-right pipeline for the input "Saint Mary's, Île". The raw string first meets a character filter that removes apostrophes and commas, then a whitespace-style tokenizer splits it into words, then a lowercase filter, an ASCII-folding filter that turns Île into ile, a synonym filter that maps Saint to St, and finally an edge n-gram filter that emits leading prefixes. The rightmost column lists the resulting indexed terms including sa, sai, saint, st, mar, mary, il and ile.</desc>
+  <rect x="-2" y="54" width="784" height="192" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-esan-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
   </defs>
@@ -202,6 +203,38 @@ curl -sS -X GET "http://localhost:9200/gazetteer_v2/_analyze" \
   }'
 ```
 
+## Test the analyser against names you actually hold
+
+An analyser is a chain of transformations, and reasoning about a chain from its configuration is unreliable — the interactions between a normaliser, a token filter and a synonym list are exactly where the surprises live. The way to know what a chain does is to run place names through it and read the tokens that come out, and the names to run are the ones in the catalogue rather than the ones in the documentation.
+
+<svg viewBox="0 0 790 234" role="img" aria-label="Four categories of place name to test an analyser against: names with diacritics, hyphenated and apostrophe names, multi-word names with articles, and names that are also common words. For each the diagram gives what to assert about the resulting tokens." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Four categories of name every analyser test should include</title>
+  <desc>Four rows naming a category of place name, the property that makes it awkward, and the assertion to make on the produced tokens.</desc>
+  <rect x="0" y="0" width="790" height="234" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">CATEGORY</text>
+  <text x="250" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">WHY IT IS AWKWARD</text>
+  <text x="530" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">ASSERT THAT</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="70" font-size="12" font-weight="700" fill="currentColor">diacritics</text>
+  <text x="250" y="70" font-size="11" fill="currentColor" opacity="0.88">users type them, or do not</text>
+  <text x="530" y="70" font-size="11" fill="currentColor" opacity="0.88">both spellings produce the same token</text>
+  <rect x="16" y="96" width="758" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">hyphens and apostrophes</text>
+  <text x="250" y="124" font-size="11" fill="currentColor" opacity="0.88">tokenisers disagree about them</text>
+  <text x="530" y="124" font-size="11" fill="currentColor" opacity="0.88">the whole name still matches as a phrase</text>
+  <rect x="16" y="150" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="178" font-size="12" font-weight="700" fill="currentColor">multi-word with articles</text>
+  <text x="250" y="178" font-size="11" fill="currentColor" opacity="0.88">stop-word filters remove the article</text>
+  <text x="530" y="178" font-size="11" fill="currentColor" opacity="0.88">the name survives with its order intact</text>
+  <rect x="16" y="204" width="758" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="222" font-size="12" font-weight="700" fill="currentColor">also a common word</text>
+  <text x="250" y="222" font-size="11" fill="currentColor" opacity="0.88">matches unrelated prose</text>
+  <text x="530" y="222" font-size="11" fill="currentColor" opacity="0.88">the place field outranks the abstract</text>
+</svg>
+
+Build the test set by sampling real names from the catalogue's own place index rather than inventing examples, and keep it in version control next to the analyser definition. Every future change to the chain then has an immediate, readable answer to the question that otherwise gets settled by opinion: which of these names does this change break?
+
 ## Verification
 
 Confirm the analyzer, the split index/search behavior, and the alias in isolation. Run each against the staging index first.
@@ -230,6 +263,31 @@ curl -sS "http://localhost:9200/_alias/gazetteer?pretty"
 {% endraw %}
 
 A ngram-free token list from the search analyzer, both folded and original tokens for accented input, a non-zero hit on a partial prefix, and an alias resolving to `gazetteer_v2` together confirm the field is analyzed correctly and cut over cleanly.
+
+## Index-time and search-time analysis are different decisions
+
+The same analyser is usually applied when a document is indexed and when a query is parsed, and that default is right often enough that the distinction goes unnoticed — until a synonym change produces results nobody can explain. The two are separate settings and they behave differently: an index-time change requires reindexing to take effect, while a search-time change applies to the next query.
+
+<svg viewBox="0 0 780 210" role="img" aria-label="A comparison of applying synonyms at index time versus search time. At index time synonyms are expanded into the stored tokens, so changing the list requires a reindex and old documents keep the old expansions. At search time synonyms expand the query instead, so a change applies immediately and the index stays smaller, at some cost in query complexity." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Applying synonyms at index time or at search time</title>
+  <desc>Two columns comparing where synonym expansion happens, when a change takes effect, and the trade-off each carries.</desc>
+  <rect x="0" y="0" width="780" height="210" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="368" height="168" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="198" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">At index time</text>
+  <text x="34" y="80" font-size="11" fill="currentColor" opacity="0.88">expansions are baked into stored tokens</text>
+  <text x="34" y="104" font-size="11" fill="currentColor" opacity="0.88">a change needs a full reindex</text>
+  <text x="34" y="128" font-size="11" fill="currentColor" opacity="0.88">documents indexed earlier keep old rules</text>
+  <text x="34" y="164" font-size="10.5" fill="currentColor" opacity="0.78">fast queries, slow to correct</text>
+  <rect x="398" y="24" width="368" height="168" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="398" y="24" width="368" height="168" rx="9" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="582" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">At search time</text>
+  <text x="418" y="80" font-size="11" fill="currentColor" opacity="0.88">the query expands instead of the document</text>
+  <text x="418" y="104" font-size="11" fill="currentColor" opacity="0.88">a change applies to the next query</text>
+  <text x="418" y="128" font-size="11" fill="currentColor" opacity="0.88">every document sees the same rules</text>
+  <text x="418" y="164" font-size="10.5" fill="currentColor" opacity="0.78">slightly heavier queries, easy to correct</text>
+</svg>
+
+For place-name synonyms — which are revised as gazetteers are corrected and as users report misses — search-time expansion is usually the better default, because it makes each correction a configuration change rather than a reindex. Keep index-time analysis for the transformations that are genuinely stable, such as case and diacritic normalisation, where the reindex cost is paid once and the rules do not move.
 
 ## Troubleshooting matrix
 

@@ -16,9 +16,10 @@ This page is a hands-on procedure under [Reverse Proxy Configuration for WMS/WFS
 
 The load-balancing topology below shows the HAProxy frontend distributing WMS traffic across renderer nodes, with L7 health checks driving each node in and out of rotation.
 
-<svg viewBox="0 0 780 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="WMS clients send traffic to an HAProxy frontend that terminates TLS and applies ACLs, then a roundrobin balancer distributes requests across two renderer nodes (node1 at 10.0.1.10 port 8080 and node2 at 10.0.1.11 port 8080) inside the wms_renderers backend; a dashed feedback path shows L7 health checks sending a GetCapabilities request and expecting HTTP 200 to drive each node in and out of rotation" style="width:100%;max-width:780px;display:block;margin:1.5rem auto">
+<svg viewBox="4 62 772 307" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="WMS clients send traffic to an HAProxy frontend that terminates TLS and applies ACLs, then a roundrobin balancer distributes requests across two renderer nodes (node1 at 10.0.1.10 port 8080 and node2 at 10.0.1.11 port 8080) inside the wms_renderers backend; a dashed feedback path shows L7 health checks sending a GetCapabilities request and expecting HTTP 200 to drive each node in and out of rotation" style="width:100%;max-width:772px;display:block;margin:1.5rem auto">
   <title>HAProxy WMS Load-Balancing Topology</title>
   <desc>WMS clients connect to an HAProxy frontend that performs TLS termination and ACL routing. The frontend hands requests to a roundrobin balancer, which distributes them across two stateless renderer nodes — node1 (10.0.1.10:8080) and node2 (10.0.1.11:8080) — inside the wms_renderers backend. A dashed feedback arrow shows the Layer 7 health check: HAProxy sends a GetCapabilities request to each node and expects HTTP 200, keeping only healthy renderers in rotation.</desc>
+  <rect x="4" y="62" width="772" height="307" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="hap-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -172,6 +173,42 @@ backend wms_renderers
     # ...server lines from Step 3...
 ```
 
+## Choosing a balancing algorithm for render work
+
+Round-robin is the default and it is the wrong default for rendering. It assumes requests cost roughly the same, which is true of static content and false of `GetMap`: a tile over open water is nearly free and a tile over a dense urban extent with many layers can take a hundred times longer. Distributing those uniformly means one backend can be holding several expensive renders while another sits idle, and the reader whose request landed on the busy one waits behind work that has nothing to do with them.
+
+<svg viewBox="0 0 790 234" role="img" aria-label="Three balancing algorithms against render workloads. Round robin ignores request cost and lets expensive renders pile up on one backend. Least connections tracks in-flight work and adapts to varying render cost. Source or URI hashing maximises per-backend cache locality but unbalances load when popular areas concentrate. The right choice depends on whether the backend holds a local cache." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Balancing algorithms against uneven render cost</title>
+  <desc>Three algorithms with what they optimise for, how they behave when render cost varies widely, and the situation each suits.</desc>
+  <rect x="0" y="0" width="790" height="234" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="248" height="194" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.5"/>
+  <text x="138" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Round robin</text>
+  <text x="138" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">optimises: nothing — it counts</text>
+  <text x="138" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">under uneven cost, one backend</text>
+  <text x="138" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">accumulates the slow renders</text>
+  <text x="138" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">suits: identical, cheap requests</text>
+  <text x="138" y="182" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the default worth changing</text>
+  <rect x="272" y="24" width="248" height="194" rx="9" fill="var(--accent,#0d9488)" opacity="0.12"/>
+  <rect x="272" y="24" width="248" height="194" rx="9" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="396" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">Least connections</text>
+  <text x="396" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">optimises: in-flight work</text>
+  <text x="396" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">a backend holding a slow render</text>
+  <text x="396" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">stops receiving new ones</text>
+  <text x="396" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">suits: stateless renderers with</text>
+  <text x="396" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">no local cache to preserve</text>
+  <text x="396" y="198" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">the usual right answer</text>
+  <rect x="530" y="24" width="246" height="194" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+  <text x="653" y="50" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">URI hashing</text>
+  <text x="653" y="78" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">optimises: cache locality</text>
+  <text x="653" y="106" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the same tile always lands on</text>
+  <text x="653" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the same backend</text>
+  <text x="653" y="152" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">suits: backends with a local disk</text>
+  <text x="653" y="168" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">cache worth keeping warm</text>
+  <text x="653" y="198" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.78">unbalances on popular areas</text>
+</svg>
+
+If the renderers keep a local cache, the hashing option earns its imbalance and should be paired with a bounded queue per backend so a hot key cannot monopolise one node. If they are stateless and read from a shared cache — the more common modern shape — least-connections is the right default, and the imbalance that round-robin produces disappears without any further tuning.
+
 ## Verification
 
 Validate the configuration before reloading, then confirm the live state once HAProxy is running.
@@ -196,6 +233,42 @@ journalctl -u haproxy --since "5 min ago" | grep -i "Health check"
 ```
 
 A healthy result shows both servers `UP` in the stat output, the `GetMap` returning `200 image/png` within the `timeout server` budget, and no `L7STS` or `L4CON` health-check failures in the log.
+
+## Draining a backend without dropping a request
+
+Taking a renderer out of service is a routine operation — a deploy, a node upgrade, a scale-down — and it is where most avoidable tile errors come from. Removing a backend from the rotation while it is mid-render kills whatever it was doing; the reader sees a failed tile and, because tile clients retry aggressively, the retry storm arrives just as capacity has been reduced.
+
+A clean drain has three steps and each one has a wait attached. First, mark the backend as draining so it receives no new requests but keeps serving what it holds. Second, wait for its in-flight count to reach zero, or for a timeout set above the p99 render time — not a fixed thirty seconds chosen by habit. Third, stop the process, giving it a termination grace period longer than that same p99 so the runtime does not kill it before the balancer's wait has expired.
+
+<svg viewBox="0 0 780 218" role="img" aria-label="A three-step drain with the wait attached to each step. Mark the backend draining so no new requests arrive. Wait for in-flight requests to finish, bounded by a timeout above the ninety-ninth percentile render time. Stop the process with a termination grace period longer than that timeout. A mismatch between the balancer timeout and the runtime grace period is what drops requests." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Draining a renderer, with the two timeouts that must agree</title>
+  <desc>Three sequential steps with their waits, and a note that the runtime grace period must exceed the balancer drain timeout or in-flight renders are killed.</desc>
+  <defs><marker id="drn-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto"><polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/></marker></defs>
+  <rect x="0" y="0" width="780" height="218" fill="var(--surface,#fff)"/>
+  <rect x="14" y="30" width="222" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="14" y="30" width="222" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="125" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">1 · mark draining</text>
+  <text x="125" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">no new requests routed</text>
+  <text x="125" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">existing renders continue</text>
+  <line x1="240" y1="73" x2="262" y2="73" stroke="currentColor" stroke-width="1.7" marker-end="url(#drn-a)" opacity="0.6"/>
+  <rect x="266" y="30" width="222" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="266" y="30" width="222" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="377" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">2 · wait for zero</text>
+  <text x="377" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">in-flight count reaches zero,</text>
+  <text x="377" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">or a timeout above p99</text>
+  <line x1="492" y1="73" x2="514" y2="73" stroke="currentColor" stroke-width="1.7" marker-end="url(#drn-a)" opacity="0.6"/>
+  <rect x="518" y="30" width="248" height="86" rx="8" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="518" y="30" width="248" height="86" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="642" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">3 · stop the process</text>
+  <text x="642" y="80" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">grace period longer than</text>
+  <text x="642" y="98" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">the drain timeout</text>
+  <line x1="14" y1="140" x2="766" y2="140" stroke="currentColor" stroke-width="1" opacity="0.3"/>
+  <text x="16" y="164" font-size="11.5" font-weight="700" fill="currentColor">The failure is a mismatch, not a missing step</text>
+  <text x="16" y="186" font-size="11" fill="currentColor" opacity="0.85">If the runtime's grace period is shorter than the balancer's drain timeout, the process is killed while the balancer is still</text>
+  <text x="16" y="204" font-size="11" fill="currentColor" opacity="0.85">politely waiting for it — a correctly configured drain that drops requests anyway. Set both from the same measured number.</text>
+</svg>
+
+Verify the drain the way you would verify anything else: run one under load and count errors. A drain that is correct on paper and drops two hundred tiles in practice is worth knowing about during a rehearsal rather than during a node replacement at the busiest hour of the week.
 
 ## Troubleshooting Matrix
 

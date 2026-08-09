@@ -19,6 +19,7 @@ A publish is never an in-place mutation of the live store. It is an append of a 
 <svg viewBox="0 0 980 360" role="img" aria-label="Publish and rollback state machine: a dataset alias points at a current version; a new candidate version is published to a fresh versioned store, validated, then promoted by an atomic alias swap to become current while the previous version is retained; on a failure signal the alias swaps back to the retained previous version" xmlns="http://www.w3.org/2000/svg" style="max-width:980px;width:100%;height:auto;font-family:inherit">
   <title>Publish and rollback state machine for versioned spatial datasets</title>
   <desc>An alias points at the current dataset version. A publish job writes a new immutable candidate version to a separate versioned store and validates it while the alias still serves the old version. On validation pass the alias is atomically repointed to the candidate, which becomes current, and the prior version is retained rather than deleted. If a post-publish check or a user report signals a bad publish, the alias is atomically repointed back to the retained prior version and the bad candidate is quarantined for inspection. Cache invalidation fires on every alias change so clients never mix versions.</desc>
+  <rect x="0" y="0" width="980" height="360" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-sdv-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-sdv-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -57,7 +58,8 @@ A publish is never an in-place mutation of the live store. It is an append of a 
   <text x="205" y="120" font-size="10" fill="currentColor" fill-opacity="0.75">publish</text>
   <path d="M420,79 L488,100" fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#gp-sdv-arrow)"/>
   <path d="M590,95 L668,78" fill="none" stroke="var(--accent,#0d9488)" stroke-width="1.8" marker-end="url(#gp-sdv-arrow-a)"/>
-  <text x="628" y="74" font-size="10" fill="var(--accent,#0d9488)">pass · swap alias</text>
+  <text x="630" y="70" text-anchor="middle" font-size="9" fill="var(--accent,#0d9488)">pass</text>
+  <text x="630" y="82" text-anchor="middle" font-size="9" fill="var(--accent,#0d9488)">swap alias</text>
   <!-- promote leaves v1 retained -->
   <path d="M755,106 L755,218" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#gp-sdv-arrow)"/>
   <text x="800" y="165" font-size="10" fill="currentColor" fill-opacity="0.75">demote</text>
@@ -179,6 +181,38 @@ COMMIT;
 
 Because PostgreSQL DDL and row updates inside a `BEGIN`/`COMMIT` are transactional, a failure at any point leaves both the record and the version-status table on the old version — there is no window where the catalog advertises a version the alias is not serving. The upstream mapping-and-validation gate in [CSW catalog schema mapping & validation](https://www.geospatialportal.org/metadata-catalog-automation-ingestion-workflows/csw-catalog-schema-mapping-validation/) is what guarantees the metadata attached to each version was itself well-formed before it was ever eligible to be promoted, so a rollback restores a record you can trust.
 
+## What a Version Actually Has to Contain
+
+"Version 3 of the parcels dataset" is a phrase that will be used in a rollback conversation, a legal enquiry, and a support ticket, and in each of those it means something slightly different unless the version is defined precisely. A version that captures only the feature geometry and attributes is insufficient in practice, because reproducing what a user saw requires more than the rows.
+
+<svg viewBox="0 0 790 246" role="img" aria-label="Four components of a reproducible dataset version. The feature data itself. The schema, including field names, types and coordinate reference system. The presentation, meaning the style and any derived tile archive. And the metadata record describing it. Reproducing what a user saw requires all four to be captured together and identified by the same version." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>A version is four things captured together</title>
+  <desc>Four components — data, schema, presentation, and metadata record — with what breaks if each is versioned separately from the others.</desc>
+  <rect x="0" y="0" width="790" height="246" fill="var(--surface,#fff)"/>
+  <rect x="16" y="24" width="758" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="24" width="758" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="28" y="46" font-size="12" font-weight="700" fill="currentColor">the data</text>
+  <text x="230" y="46" font-size="11" fill="currentColor" opacity="0.88">features, geometry, attribute values</text>
+  <text x="530" y="46" font-size="11" fill="currentColor" opacity="0.88">the part everyone remembers to version</text>
+  <text x="230" y="66" font-size="10.5" fill="currentColor" opacity="0.78">immutable once published</text>
+  <rect x="16" y="82" width="758" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="104" font-size="12" font-weight="700" fill="currentColor">the schema</text>
+  <text x="230" y="104" font-size="11" fill="currentColor" opacity="0.88">field names and types, coordinate reference system</text>
+  <text x="530" y="104" font-size="11" fill="currentColor" opacity="0.88">without it: a rollback breaks every client</text>
+  <text x="230" y="124" font-size="10.5" fill="currentColor" opacity="0.78">a renamed field is a breaking change</text>
+  <rect x="16" y="140" width="758" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="162" font-size="12" font-weight="700" fill="currentColor">the presentation</text>
+  <text x="230" y="162" font-size="11" fill="currentColor" opacity="0.88">style definition and any derived tile archive</text>
+  <text x="530" y="162" font-size="11" fill="currentColor" opacity="0.88">without it: old data, new colours, wrong map</text>
+  <text x="230" y="182" font-size="10.5" fill="currentColor" opacity="0.78">the cache is part of the version</text>
+  <rect x="16" y="198" width="758" height="42" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="222" font-size="12" font-weight="700" fill="currentColor">the metadata record</text>
+  <text x="230" y="222" font-size="11" fill="currentColor" opacity="0.88">the catalogue entry describing this version</text>
+  <text x="530" y="222" font-size="11" fill="currentColor" opacity="0.88">without it: the catalogue disagrees</text>
+</svg>
+
+The third row is the one that produces the strangest incidents. Rolling the data back while leaving a derived tile archive in place gives users a map whose pixels come from the withdrawn version and whose feature queries come from the restored one — the click and the picture disagree, and the disagreement is intermittent depending on which tiles are still cached. Treat the tile archive as part of the version, invalidated as part of the same operation, and the class of incident disappears.
+
 ## Retention, audit, and cache invalidation on version change
 
 Retention policy decides how far back you can roll. Keep at least the last N `current` versions warm (registered and queryable) so any of them is an O(1) rollback target, and archive older versions to cold object storage where restoring is possible but slower. A common shape is: keep the three most recent versions warm, retain thirty days of daily versions in cheap storage, and pin named checkpoints (a quarterly authoritative release) indefinitely. Never let retention drop below one prior version — a dataset with only its current version has no rollback target at all.
@@ -186,6 +220,37 @@ Retention policy decides how far back you can roll. Keep at least the last N `cu
 Every state transition is an audit event: who published, which source hash, what validation verdict, when the alias moved, and — critically — every rollback with its trigger and the operator who authorized it. This log is what a post-incident review reads, and what change-detection reconciles against; the delta-tracking discipline in [incremental metadata harvesting and change detection](https://www.geospatialportal.org/metadata-catalog-automation-ingestion-workflows/incremental-metadata-harvesting-and-change-detection/) consumes these same version transitions to decide what actually changed between harvest cycles.
 
 Cache invalidation must be driven by the alias change, not scheduled on a timer. The moment the alias moves, fire a targeted purge: the WMS/WMTS tile cache for the affected layer and extent, any CDN edge holding `GetMap`/`GetTile` responses, and the client-visible `ETag`/`Cache-Control` validators on capabilities documents. Scope the purge to the changed layer and, where the versioning model knows it, to the changed extent — a changeset publish that edited one county should not invalidate a continent of tiles. On rollback the same purge fires in reverse, because tiles seeded from the bad version are exactly as wrong as the features were.
+
+## How Long to Keep a Superseded Version
+
+Retention is usually decided by storage cost, which is the least important input. The right question is what a superseded version is for, and there are three distinct answers with three different horizons. Rollback needs the immediately previous version and nothing else — a window of days, sized by how long a defect typically takes to surface. Reproducibility needs whichever version a published analysis, report, or map cited, which is a horizon of years and is not satisfied by keeping the last few. Audit needs whatever a statutory obligation names, and that horizon is written down somewhere outside engineering.
+
+<svg viewBox="0 0 790 216" role="img" aria-label="Three retention horizons for superseded dataset versions. Rollback needs only the previous version, over a window of days. Reproducibility needs any version that was cited by a report or map, over years. Audit needs whatever a statutory obligation names. Each horizon implies a different mechanism, and cited versions must be marked at the time of citation." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Three reasons to keep an old version, three horizons</title>
+  <desc>Rollback, reproducibility and audit horizons compared by what each needs kept, for how long, and the mechanism required.</desc>
+  <rect x="0" y="0" width="790" height="216" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PURPOSE</text>
+  <text x="220" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">NEEDS KEPT</text>
+  <text x="470" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">HORIZON &amp; MECHANISM</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="66" font-size="12" font-weight="700" fill="currentColor">Rollback</text>
+  <text x="20" y="84" font-size="10.5" fill="currentColor" opacity="0.8">undo a bad publish</text>
+  <text x="220" y="74" font-size="11" fill="currentColor" opacity="0.88">the immediately previous version</text>
+  <text x="470" y="74" font-size="11" fill="currentColor" opacity="0.88">days — sized by how fast defects surface</text>
+  <rect x="16" y="100" width="758" height="50" rx="7" fill="var(--accent,#0d9488)" opacity="0.16"/>
+  <rect x="16" y="100" width="758" height="50" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="20" y="124" font-size="12" font-weight="700" fill="currentColor">Reproducibility</text>
+  <text x="20" y="142" font-size="10.5" fill="currentColor" opacity="0.8">re-run a published analysis</text>
+  <text x="220" y="132" font-size="11" fill="currentColor" opacity="0.88">every version anyone cited</text>
+  <text x="470" y="132" font-size="11" fill="currentColor" opacity="0.88">years — mark at citation time, not later</text>
+  <rect x="16" y="158" width="758" height="44" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="182" font-size="12" font-weight="700" fill="currentColor">Audit</text>
+  <text x="220" y="182" font-size="11" fill="currentColor" opacity="0.88">whatever the obligation names</text>
+  <text x="470" y="182" font-size="11" fill="currentColor" opacity="0.88">written down outside engineering</text>
+</svg>
+
+Those three imply a tiered policy rather than a single number: keep everything for a short window, keep versions that were cited or tagged as a release indefinitely, and keep whatever the obligation requires in whatever form it specifies. The middle tier is the one that needs a mechanism — a version that anybody referenced must be marked at the time of referencing, because retrospectively determining which versions were cited is not possible once the citations are out in the world.
 
 ## Operational troubleshooting
 

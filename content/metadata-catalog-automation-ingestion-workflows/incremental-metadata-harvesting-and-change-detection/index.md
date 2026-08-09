@@ -19,6 +19,7 @@ The pipeline below reads a saved watermark, requests only the changed window, pa
 <svg viewBox="0 0 1080 320" role="img" aria-label="Incremental harvest pipeline: a cursor store supplies a from/until watermark to a selective ListIdentifiers request scoped by set, which pages through a resumption-token loop; each header enters a change detector that classifies it as new, updated by checksum, or deleted by tombstone; classified records flow to an idempotent upsert keyed on identifier and into the catalog index, and only after the batch commits does the pipeline advance the watermark back to the cursor store" xmlns="http://www.w3.org/2000/svg" style="max-width:1080px;width:100%;height:auto;font-family:inherit">
   <title>Incremental harvest and change-detection pipeline</title>
   <desc>Flow runs left to right. A cursor store holds the last successful datestamp and in-flight token. It supplies a from/until watermark to a selective ListIdentifiers call scoped by set. That call feeds a resumption-token paging loop that self-repeats while a token is present. Each returned header passes into a change detector that classifies the record as new, updated (by checksum or sequence number), or deleted (tombstone). Classified records flow into an idempotent upsert keyed on the OAI identifier and then into the catalog index. Only after the whole batch commits does the pipeline write the advanced watermark back to the cursor store, shown as a dashed return path.</desc>
+  <rect x="0" y="0" width="1080" height="320" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-inc-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-inc-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -180,6 +181,75 @@ Run the harvester as a long-lived scheduled worker, not a cron one-shot, so back
 For a long gap, harvesting one enormous window can overwhelm both the source and the local transform stage. Shard the catch-up into bounded sub-windows with explicit `until` bounds and process them in order, advancing the watermark after each shard so partial progress survives a second failure. Because every write is idempotent, an over-generous catch-up window costs redundant reads, never corruption.
 
 Two guardrails keep scheduled harvesting honest under sustained pressure. First, respect the upstream fair-use ceiling and honor `Retry-After` on `429`/`503`, quarantining an endpoint after N consecutive failures rather than hammering it. Second, expose the cursor lag — wall-clock now minus `last_ts` — as a metric, so a stuck cursor becomes an alert instead of a silent gap discovered weeks later during an audit.
+
+## Clock Skew Is the Reason Delta Harvests Lose Records
+
+Datestamp-window harvesting rests on an assumption that is false often enough to matter: that the upstream's notion of "now" and yours agree. They do not. Servers drift, some publish datestamps in local time with an ambiguous offset, some assign a record's datestamp at the start of a batch job rather than when the record was written, and some round to the second while the harvester tracks milliseconds. Each of those turns a window boundary into a place where records fall through.
+
+The failure is silent by construction. A harvest that asks for everything since its watermark and receives nothing cannot distinguish "nothing changed" from "the records that changed carry a datestamp just below my watermark". The catalogue simply never learns about them, and the gap is discovered months later when someone compares record counts with the source.
+
+<svg viewBox="0 0 800 244" role="img" aria-label="Three ways a datestamp window loses records. Upstream clock behind the harvester means records written after the watermark carry an earlier datestamp and are never requested. A batch job assigning one datestamp to a long-running run leaves later records timestamped before the window. Second-level rounding drops records written within the same second as the watermark. The mitigation is to overlap the window backwards and rely on idempotent upserts." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Three ways records fall through a datestamp window</title>
+  <desc>Three causes of missed records at a window boundary, each with how it arises and why it is invisible, followed by the single mitigation that covers all three.</desc>
+  <rect x="0" y="0" width="800" height="244" fill="var(--surface,#fff)"/>
+  <rect x="14" y="24" width="250" height="150" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="139" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Clock drift</text>
+  <text x="139" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">upstream clock runs behind</text>
+  <text x="139" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">your watermark</text>
+  <text x="139" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">new records carry a datestamp</text>
+  <text x="139" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">below the window and are</text>
+  <text x="139" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">never requested</text>
+  <rect x="274" y="24" width="250" height="150" rx="9" fill="var(--accent,#0d9488)" opacity="0.1"/>
+  <rect x="274" y="24" width="250" height="150" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="399" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Batch datestamps</text>
+  <text x="399" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">one timestamp assigned at the</text>
+  <text x="399" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">start of a long run</text>
+  <text x="399" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">records written hours later</text>
+  <text x="399" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">still look older than a harvest</text>
+  <text x="399" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">that ran in between</text>
+  <rect x="534" y="24" width="252" height="150" rx="9" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="660" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Rounding</text>
+  <text x="660" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">datestamps at second or day</text>
+  <text x="660" y="94" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">granularity</text>
+  <text x="660" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">anything written inside the</text>
+  <text x="660" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">same unit as the watermark</text>
+  <text x="660" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.85">is on the wrong side of it</text>
+  <rect x="14" y="188" width="772" height="46" rx="8" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="14" y="188" width="772" height="46" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="400" y="210" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">One mitigation covers all three: overlap the window backwards, and make the upsert idempotent</text>
+  <text x="400" y="228" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.82">re-fetching a margin of already-seen records costs a little bandwidth; missing a record costs a wrong catalogue</text>
+</svg>
+
+Size the overlap from the sources rather than from taste: a margin comfortably larger than the worst observed skew and longer than the longest upstream batch job. A day is often right for a nightly harvest and is cheap when the upsert is genuinely idempotent — which is the precondition that makes overlapping safe, and the thing to verify first. Then periodically reconcile totals against the source's own record count, because an overlap reduces the chance of a gap and does not eliminate it.
+
+## Knowing a Source Has Gone Quiet
+
+A delta harvest that returns no records is indistinguishable, from the inside, from a healthy source with nothing to report. Both look like success: the job ran, the request succeeded, zero records were processed, the watermark advances. A source that has silently stopped publishing — a decommissioned endpoint that still answers, a credential that now returns an empty result set instead of an error, a filter that was tightened upstream — produces exactly that signal every night, indefinitely.
+
+<svg viewBox="0 0 780 214" role="img" aria-label="Distinguishing a quiet source from a broken one by comparing observed record counts against each source's expected cadence. A source with a daily cadence that has returned nothing for several days is overdue and should alert, while a source with an annual cadence returning nothing is normal. The expected cadence must be recorded per source for the comparison to be possible." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Silence is only meaningful against an expected cadence</title>
+  <desc>Three sources with different publication cadences, each showing how long silence must persist before it indicates a problem rather than normality.</desc>
+  <rect x="0" y="0" width="780" height="214" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">Same signal, three different meanings</text>
+  <rect x="16" y="36" width="748" height="52" rx="7" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="36" width="748" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="28" y="58" font-size="12" font-weight="700" fill="currentColor">daily publisher</text>
+  <text x="230" y="58" font-size="11" fill="currentColor" opacity="0.88">three days of zero records</text>
+  <text x="520" y="58" font-size="11" font-weight="700" fill="currentColor">alert — this is a fault</text>
+  <text x="230" y="78" font-size="10.5" fill="currentColor" opacity="0.78">normally tens of records per night</text>
+  <rect x="16" y="96" width="748" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="118" font-size="12" font-weight="700" fill="currentColor">monthly publisher</text>
+  <text x="230" y="118" font-size="11" fill="currentColor" opacity="0.88">three days of zero records</text>
+  <text x="520" y="118" font-size="11" fill="currentColor" opacity="0.88">normal — wait for the cycle</text>
+  <text x="230" y="138" font-size="10.5" fill="currentColor" opacity="0.78">publishes in a burst near month end</text>
+  <rect x="16" y="156" width="748" height="46" rx="7" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+  <text x="28" y="178" font-size="12" font-weight="700" fill="currentColor">annual publisher</text>
+  <text x="230" y="178" font-size="11" fill="currentColor" opacity="0.88">months of zero records</text>
+  <text x="520" y="178" font-size="11" fill="currentColor" opacity="0.88">normal — but probe reachability</text>
+  <text x="230" y="196" font-size="10.5" fill="currentColor" opacity="0.78">one release per year, on a known date</text>
+</svg>
+
+The comparison requires a number that most harvest configurations do not carry: what this source is expected to do. Record an expected cadence per source — daily, monthly, annual, irregular — and alert when observed silence exceeds it by a margin. For the irregular and annual cases, where silence is genuinely uninformative, fall back to a reachability and shape probe: request a single known record and assert that it still comes back with the fields it had. That distinguishes a source that has nothing to say from one that has stopped being able to say it.
 
 ## Operational Troubleshooting
 

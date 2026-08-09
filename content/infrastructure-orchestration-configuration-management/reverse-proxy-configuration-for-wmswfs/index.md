@@ -17,6 +17,7 @@ The routing model below shows how a single ingress terminates TLS, normalizes an
 <svg viewBox="0 0 840 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Single reverse proxy ingress that terminates TLS and passes OGC headers through, normalizes and caches requests, then dispatches each OGC operation class to its own backend: WMS GetMap requests go to the cacheable rendering pool, WFS GetFeature requests go to the feature service, and WFS-T Transaction requests go to an OAuth2-protected, rate-limited transactional backend; all three backends resolve to one PostGIS instance" style="width:100%;max-width:840px;display:block;margin:1.5rem auto">
   <title>OGC Operation-Class Routing Through One Reverse Proxy Ingress</title>
   <desc>An OGC client enters a single reverse proxy. Inside the proxy, TLS termination with header passthrough feeds query normalization and caching. The normalized request is then dispatched by operation class: WMS GetMap to a cacheable rendering pool, WFS GetFeature to the feature service, and WFS-T Transaction to an OAuth2-protected, rate-limited transactional backend. All three backends read from and write to a single PostGIS instance.</desc>
+  <rect x="0" y="0" width="840" height="380" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="rpflow-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.6"/>
@@ -190,6 +191,7 @@ Transactional WFS is where the proxy stops being a router and becomes a policy e
 <svg viewBox="0 0 1000 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sequence of a WFS-T write through the proxy as a policy enforcement point: the OGC client sends a POST Transaction with a bearer token to the reverse proxy; the proxy validates the token against the identity provider using cached JWKS; if the token is invalid or insufficiently scoped the proxy returns 401 or 403 directly to the client; if valid, the proxy injects a trusted X-Authenticated-Scope header and forwards the request to the transactional backend, which commits the Insert, Update, or Delete to PostGIS and returns 200 to the client" style="width:100%;max-width:1000px;display:block;margin:1.5rem auto">
   <title>WFS-T Token Validation and Scope Injection at the Proxy</title>
   <desc>A five-lane sequence diagram. The OGC client POSTs a WFS-T Transaction with a bearer token to the reverse proxy. The proxy validates the token against the identity provider using a cached JWKS document. On an invalid or insufficiently scoped token, the proxy short-circuits and returns 401 or 403 to the client. On a valid token, the proxy injects a trusted X-Authenticated-Scope header and forwards the request to the transactional backend, which commits the Insert, Update, or Delete to PostGIS, receives confirmation, and returns 200 OK to the client.</desc>
+  <rect x="0" y="0" width="1000" height="470" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="rpseq-arr" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
       <path d="M0,0 L0,7 L9,3.5 z" fill="currentColor" opacity="0.7"/>
@@ -285,6 +287,41 @@ location = /_token_introspect {
 ```
 
 The scope the proxy asserts is the narrowest credential that can satisfy the request — the same least-privilege principle the database tier applies when it routes writes through scoped roles. Which scopes map to which feature types and which tenants is governed by the role model in [Implementing RBAC for Multi-Tenant GIS Portals](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/implementing-rbac-for-multi-tenant-gis-portals/); the proxy enforces the coarse "is this caller allowed to write at all" decision, and the backend, backed by row-level security in PostGIS, adjudicates the fine-grained "which rows." Token introspection adds a network hop per write, so for high-throughput ingestion prefer local JWT signature verification against a cached JWKS document, falling back to introspection only for opaque tokens or revocation checks.
+
+## Request Size Limits Are a Spatial Concern
+
+Generic proxy defaults assume a request body is a form submission and a response is a page. Neither assumption holds for OGC traffic, and the resulting misconfigurations produce failures that look like application bugs. A WFS `GetFeature` with a complex filter arrives as a POST body that can be tens of kilobytes; a WFS-T transaction inserting a digitised geometry collection can be megabytes; a `GetFeature` response over a dense extent can be hundreds of megabytes if nothing limits it. The proxy sits between all of these and its defaults were chosen for none of them.
+
+<svg viewBox="0 0 800 246" role="img" aria-label="Four size and time limits at the proxy, each with a default that is wrong for OGC traffic, the symptom it produces, and the property to set it from. Request body size affects transactions. Response buffering affects large feature collections. Read timeout affects long renders and queries. Feature count limits protect the database from unbounded queries." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:1.5rem auto;">
+  <title>Proxy limits that OGC traffic collides with</title>
+  <desc>Four rows: request body size, response buffering, read timeout, and feature count, each with the failure it produces when left at a generic default and the basis for choosing a value.</desc>
+  <rect x="0" y="0" width="800" height="246" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">LIMIT</text>
+  <text x="220" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">FAILS AS</text>
+  <text x="500" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">SET IT FROM</text>
+  <line x1="16" y1="34" x2="784" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="768" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="64" font-size="12" font-weight="700" fill="currentColor">request body size</text>
+  <text x="20" y="82" font-size="10.5" fill="currentColor" opacity="0.8">POST filters, transactions</text>
+  <text x="220" y="72" font-size="11" fill="currentColor" opacity="0.88">a 413 the client reports as &#8220;edit failed&#8221;</text>
+  <text x="500" y="72" font-size="11" fill="currentColor" opacity="0.88">the largest legitimate digitised geometry</text>
+  <rect x="16" y="98" width="768" height="48" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="120" font-size="12" font-weight="700" fill="currentColor">response buffering</text>
+  <text x="20" y="138" font-size="10.5" fill="currentColor" opacity="0.8">large collections</text>
+  <text x="220" y="128" font-size="11" fill="currentColor" opacity="0.88">proxy disk fills, or first byte arrives minutes late</text>
+  <text x="500" y="128" font-size="11" fill="currentColor" opacity="0.88">stream instead of buffering for feature endpoints</text>
+  <rect x="16" y="154" width="768" height="48" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="176" font-size="12" font-weight="700" fill="currentColor">read timeout</text>
+  <text x="20" y="194" font-size="10.5" fill="currentColor" opacity="0.8">long renders, big queries</text>
+  <text x="220" y="184" font-size="11" fill="currentColor" opacity="0.88">a 504 while the backend keeps working, unread</text>
+  <text x="500" y="184" font-size="11" fill="currentColor" opacity="0.88">the p99 of the slowest legitimate operation class</text>
+  <rect x="16" y="210" width="768" height="34" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="232" font-size="12" font-weight="700" fill="currentColor">feature count cap</text>
+  <text x="220" y="232" font-size="11" fill="currentColor" opacity="0.88">absent — one client can ask for everything</text>
+  <text x="500" y="232" font-size="11" fill="currentColor" opacity="0.88">a published maximum, with paging documented</text>
+</svg>
+
+The third row deserves emphasis because it wastes capacity invisibly. When the proxy gives up on a slow response, the backend usually does not: the renderer finishes the tile, the database finishes the query, and the result is discarded because nobody is listening. Under load this compounds — clients retry, each retry starts new work, and the backend spends its entire capacity producing responses for connections that are already closed. Propagating cancellation where the stack supports it, and keeping the proxy's timeout below the backend's own statement timeout, is what stops a slow period from becoming a self-sustaining one.
 
 ## CI/CD Integration: Gating Proxy Changes
 

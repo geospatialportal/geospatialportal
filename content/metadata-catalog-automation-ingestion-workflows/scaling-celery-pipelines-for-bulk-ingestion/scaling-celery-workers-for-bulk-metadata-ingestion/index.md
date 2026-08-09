@@ -30,6 +30,7 @@ The control loop below is what you are building: pending work in the broker driv
 <svg viewBox="0 0 720 380" role="img" aria-label="Autoscale-on-queue-depth control loop: a chunked producer enqueues harvest tasks into a broker queue; KEDA reads the queue depth as an error signal against a target per-replica backlog; when depth exceeds target it scales up the worker Deployment; the added workers drain the queue, lowering depth back toward target, and KEDA scales down after a cooldown" xmlns="http://www.w3.org/2000/svg" style="max-width:720px;width:100%;height:auto;font-family:inherit">
   <title>Queue-depth autoscaling control loop for a bulk harvest</title>
   <desc>A chunked producer enqueues harvest tasks in batches into a broker queue, shown as a cylinder with a live depth reading. KEDA polls the queue depth and compares it to the target of about fifty pending tasks per replica. When depth exceeds the target it increases the worker Deployment replica count up to the maximum; the added workers consume tasks and drain the queue, which lowers depth back toward the target. After a cooldown with depth below target, KEDA scales the Deployment back down toward its minimum. Arrows form a closed loop from queue depth to scaler to workers and back to queue depth.</desc>
+  <rect x="0" y="0" width="720" height="380" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-cw-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-cw-arrow-a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -199,6 +200,39 @@ def harvest_record(self, record_id: str, payload: dict) -> None:
 
 Combined with a bounded PgBouncer pool, this keeps a 20-replica fleet from ever presenting more connections than PostGIS is configured to accept.
 
+## Concurrency, prefetch, and why a fast worker can look idle
+
+Two settings determine how work actually reaches a worker, and they interact in a way that produces the most confusing symptom in a scaled pipeline: a queue with thousands of messages, workers reporting low CPU, and throughput far below what the fleet should manage. The cause is almost always prefetch — each worker has already reserved a batch of messages, so the queue looks busy while individual workers sit blocked on one slow task holding a reservation that other, idle workers cannot take.
+
+<svg viewBox="0 -5 627 225" role="img" aria-label="The effect of prefetch on task distribution. With a high prefetch multiplier each worker reserves many messages, so a worker blocked on a slow task holds messages that idle workers cannot take. With a prefetch of one, messages are taken only as capacity frees, so a slow task delays only itself. High prefetch suits many short uniform tasks; low prefetch suits variable-duration ingestion work." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:627px;display:block;margin:1.5rem auto;">
+  <title>Prefetch decides whether idle workers can help</title>
+  <desc>Two scenarios: high prefetch with reserved messages stranded behind a slow task, and prefetch of one with work distributed as capacity frees.</desc>
+  <rect x="0" y="-5" width="627" height="225" fill="var(--surface,#fff)"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="currentColor">High prefetch — messages reserved in advance</text>
+  <rect x="16" y="34" width="180" height="62" rx="7" fill="var(--accent,#0d9488)" opacity="0.2"/>
+  <rect x="16" y="34" width="180" height="62" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="106" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">worker A</text>
+  <text x="106" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">1 slow task + 15 reserved</text>
+  <rect x="212" y="34" width="180" height="62" rx="7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.5"/>
+  <text x="302" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">worker B</text>
+  <text x="302" y="78" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">idle — nothing left to take</text>
+  <text x="410" y="58" font-size="11" fill="currentColor" opacity="0.88">queue depth stays high, CPU stays low,</text>
+  <text x="410" y="78" font-size="11" fill="currentColor" opacity="0.88">and adding workers changes nothing</text>
+  <text x="16" y="132" font-size="12" font-weight="700" fill="currentColor">Prefetch of one — taken as capacity frees</text>
+  <rect x="16" y="142" width="180" height="62" rx="7" fill="var(--accent,#0d9488)" opacity="0.2"/>
+  <rect x="16" y="142" width="180" height="62" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="106" y="166" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">worker A</text>
+  <text x="106" y="186" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">1 slow task, nothing held</text>
+  <rect x="212" y="142" width="180" height="62" rx="7" fill="var(--accent,#0d9488)" opacity="0.2"/>
+  <rect x="212" y="142" width="180" height="62" rx="7" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.55"/>
+  <text x="302" y="166" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">worker B</text>
+  <text x="302" y="186" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.85">working through the rest</text>
+  <text x="410" y="166" font-size="11" fill="currentColor" opacity="0.88">a slow task delays only itself; the fleet</text>
+  <text x="410" y="186" font-size="11" fill="currentColor" opacity="0.88">stays busy and scaling has an effect</text>
+</svg>
+
+The rule of thumb is to set prefetch by task-duration variance rather than by throughput ambition. Uniform sub-second tasks benefit from batching, because the round trip to the broker dominates. Ingestion tasks whose duration ranges from milliseconds to minutes — which describes almost every metadata pipeline, because record sizes and upstream response times vary enormously — should take one at a time and let the broker do the distribution.
+
 ## Verification
 
 Confirm each layer took effect before trusting a production harvest.
@@ -226,6 +260,30 @@ watch -n 5 'kubectl exec -n geoportal redis-0 -- redis-cli LLEN harvest'
 ```
 
 A healthy run shows `LLEN harvest` climbing when the producer enqueues, `REPLICAS` rising toward the max while depth exceeds target, then depth falling and replicas scaling back after the cooldown once the backlog clears.
+
+## Scaling down without losing work
+
+Scale-up is forgiving; scale-down is where a bulk run loses records. A worker removed mid-task takes its in-flight work with it, and whether that work is recovered depends entirely on when the message was acknowledged. Acknowledging on receipt makes the queue look tidy and loses the task; acknowledging on completion means a killed worker's message returns to the queue and is retried elsewhere, which is what you want — provided the task is idempotent, because the message may be redelivered after the work was in fact partly done.
+
+<svg viewBox="0 0 780 216" role="img" aria-label="Two acknowledgement strategies during a scale-down. Acknowledging on receipt removes the message immediately, so terminating a worker loses the in-flight task silently. Acknowledging late, on completion, returns the message to the queue when a worker dies, so another worker retries it — which requires the task to be idempotent because partial work may already have happened." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:780px;display:block;margin:1.5rem auto;">
+  <title>Acknowledgement timing decides what a scale-down costs</title>
+  <desc>Two rows comparing acknowledge-on-receipt and acknowledge-on-completion when a worker is terminated mid-task.</desc>
+  <rect x="0" y="0" width="780" height="216" fill="var(--surface,#fff)"/>
+  <rect x="16" y="30" width="748" height="72" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="6 4" opacity="0.6"/>
+  <text x="30" y="56" font-size="12.5" font-weight="700" fill="currentColor">Acknowledge on receipt</text>
+  <text x="30" y="78" font-size="11" fill="currentColor" opacity="0.85">the message is gone before the work starts</text>
+  <text x="420" y="56" font-size="11" fill="currentColor" opacity="0.88">worker terminated &#8594; task lost, silently</text>
+  <text x="420" y="78" font-size="11" fill="currentColor" opacity="0.88">the run finishes with fewer records and no error</text>
+  <rect x="16" y="116" width="748" height="80" rx="8" fill="var(--accent,#0d9488)" opacity="0.14"/>
+  <rect x="16" y="116" width="748" height="80" rx="8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.6"/>
+  <text x="30" y="142" font-size="12.5" font-weight="700" fill="currentColor">Acknowledge on completion</text>
+  <text x="30" y="164" font-size="11" fill="currentColor" opacity="0.85">the message stays reserved until the task ends</text>
+  <text x="30" y="186" font-size="11" fill="currentColor" opacity="0.85">requires an idempotent task</text>
+  <text x="420" y="150" font-size="11" fill="currentColor" opacity="0.88">worker terminated &#8594; message redelivered elsewhere</text>
+  <text x="420" y="172" font-size="11" fill="currentColor" opacity="0.88">partial work may repeat, which the upsert absorbs</text>
+</svg>
+
+Pair late acknowledgement with a termination grace period longer than the p99 task duration, so an orderly scale-down usually finishes its work rather than relying on redelivery. Redelivery is the safety net, not the plan — and a fleet that depends on it during every scale-down will eventually meet the task that is not as idempotent as everyone believed.
 
 ## Troubleshooting matrix
 

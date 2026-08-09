@@ -30,6 +30,7 @@ The bootstrap sequence below shows the deterministic path from storage binding t
 <svg viewBox="0 0 600 590" role="img" aria-label="The deterministic PostGIS bootstrap sequence on Kubernetes, descending from StorageClass binding through PVC, pod scheduling, extension init, and readiness to serving spatial queries, with a SIGTERM branch to the graceful preStop hook" xmlns="http://www.w3.org/2000/svg" style="max-width:600px;width:100%;height:auto;font-family:inherit">
   <title>PostGIS bootstrap sequence from storage binding to graceful shutdown</title>
   <desc>A StorageClass with WaitForFirstConsumer binding mints a PVC with ReadWriteOnce access. The PVC is carried into a scheduled pod whose securityContext runs as uid and gid 999. On an empty data directory the init scripts create the postgis and postgis_raster extensions, load the spatial reference systems, and lock down roles. The readiness probe then gates traffic: only when healthy does the pod serve spatial queries. On termination, a SIGTERM triggers the preStop hook which runs pg_ctl stop in fast mode and finalizes WAL archiving before SIGKILL.</desc>
+  <rect x="0" y="0" width="600" height="590" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-pg-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-pg-term" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -228,6 +229,7 @@ Connection routing belongs in front of this tier: front every client with a pool
 <svg viewBox="0 0 680 430" role="img" aria-label="Two availability-zone storage scenarios: WaitForFirstConsumer co-locates pod, PVC, and CSI volume in zone A and the PVC binds, while an Immediate binding provisions the volume in a different zone from the pod and leaves the PVC Pending" xmlns="http://www.w3.org/2000/svg" style="max-width:680px;width:100%;height:auto;font-family:inherit">
   <title>Why WaitForFirstConsumer keeps pod and volume in the same zone</title>
   <desc>On the left, with WaitForFirstConsumer binding, the scheduler places the pod first, then the CSI driver provisions the volume in the pod's zone. Pod, PVC with Retain reclaim policy, and CSI volume all sit inside availability zone A, bound one to one, so the PVC status is Bound. On the right, with Immediate binding, the volume is provisioned in zone A before scheduling while the pod lands in zone B. The cross-zone node affinity cannot be satisfied, so the PVC never binds and the pod stays Pending with the event waiting for first consumer.</desc>
+  <rect x="0" y="0" width="680" height="430" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-az-flow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
   </defs>
@@ -285,6 +287,37 @@ Connection routing belongs in front of this tier: front every client with a pool
     <text x="510" y="394" font-size="12" font-weight="700" fill="currentColor">PVC Pending</text>
   </g>
 </svg>
+
+## Storage class choices that are hard to reverse
+
+A persistent volume claim looks like a small decision and is one of the least reversible ones in the deployment, because changing it later means moving the data. Three properties in particular are fixed at claim time in most clusters, and each has a spatial-workload consequence worth thinking about before the first `apply`.
+
+<svg viewBox="0 0 790 216" role="img" aria-label="Three storage properties fixed when a volume claim is created: volume expansion support, the access mode, and the underlying storage type. Each row states what it means for a spatial database and what changing it later requires." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:790px;display:block;margin:1.5rem auto;">
+  <title>Three volume properties you choose once</title>
+  <desc>Three rows: expansion, access mode and storage type, each with the spatial-workload consequence and the cost of changing it after the fact.</desc>
+  <rect x="0" y="0" width="790" height="216" fill="var(--surface,#fff)"/>
+  <text x="20" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">PROPERTY</text>
+  <text x="230" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">WHY IT MATTERS HERE</text>
+  <text x="560" y="24" font-size="11.5" font-weight="700" fill="currentColor" opacity="0.85">CHANGING IT LATER</text>
+  <line x1="16" y1="34" x2="774" y2="34" stroke="currentColor" stroke-width="1.2" opacity="0.4"/>
+  <rect x="16" y="42" width="758" height="52" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="66" font-size="12" font-weight="700" fill="currentColor">expansion allowed</text>
+  <text x="20" y="84" font-size="10.5" fill="currentColor" opacity="0.8">can the volume grow?</text>
+  <text x="230" y="74" font-size="11" fill="currentColor" opacity="0.88">grows in steps — a new imagery year doubles it</text>
+  <text x="560" y="74" font-size="11" fill="currentColor" opacity="0.88">migrate to a new claim</text>
+  <rect x="16" y="102" width="758" height="52" rx="7" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+  <text x="20" y="126" font-size="12" font-weight="700" fill="currentColor">access mode</text>
+  <text x="20" y="144" font-size="10.5" fill="currentColor" opacity="0.8">one writer or many?</text>
+  <text x="230" y="134" font-size="11" fill="currentColor" opacity="0.88">a database wants exclusive access</text>
+  <text x="560" y="134" font-size="11" fill="currentColor" opacity="0.88">recreate the claim</text>
+  <rect x="16" y="162" width="758" height="46" rx="7" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <text x="20" y="186" font-size="12" font-weight="700" fill="currentColor">storage type</text>
+  <text x="20" y="204" font-size="10.5" fill="currentColor" opacity="0.8">latency profile</text>
+  <text x="230" y="190" font-size="11" fill="currentColor" opacity="0.88">index reads are latency-bound, not throughput-bound</text>
+  <text x="560" y="190" font-size="11" fill="currentColor" opacity="0.88">restore into a new volume</text>
+</svg>
+
+The last row is the one teams under-specify. Spatial index traversal produces many small random reads, so a volume selected for sequential throughput — the figure most storage tiers advertise — can perform poorly on exactly the queries a portal issues most. Measure with a random-read workload at the queue depth the database will actually generate, not with a large sequential copy, before committing to a tier.
 
 ## Verification
 

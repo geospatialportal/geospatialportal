@@ -30,6 +30,7 @@ The timeline below shows the three phases every cached tile passes through: a fr
 <svg viewBox="0 0 680 240" role="img" aria-label="A cache-entry timeline divided into a fresh window served with no upstream contact, a stale-while-revalidate window where a stale tile is returned instantly while a background revalidation runs, and a refreshed entry once the background fetch completes" xmlns="http://www.w3.org/2000/svg" style="max-width:680px;width:100%;height:auto;font-family:inherit">
   <title>Stale-while-revalidate tile timeline</title>
   <desc>A horizontal time axis runs left to right. In the fresh window the cached tile is returned directly and the upstream is never touched. At the max-age boundary the entry becomes stale; during the stale-while-revalidate window a viewer request is answered instantly with the stale tile while nginx launches a background subrequest to the tile server. When that subrequest returns, the cache entry is replaced and the timeline resets to fresh. A request arriving after both windows expire must instead block on a synchronous upstream fetch.</desc>
+  <rect x="0" y="0" width="680" height="240" fill="var(--surface,#fff)"/>
   <defs>
     <marker id="gp-swr-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker>
     <marker id="gp-swr-bg" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--accent,#0d9488)"/></marker>
@@ -145,6 +146,82 @@ curl -s -o /dev/null -w 'cache=%{header_x-tile-cache}\n' "$TILE"
 
 The tell is the `time_total` on the expiry-tripping request: a few milliseconds means nginx returned the stale tile and pushed revalidation to the background; hundreds of milliseconds means background update is not engaged and the client blocked on the render.
 
+## What the origin sees when a popular tile expires
+
+The reason `stale-while-revalidate` matters operationally is not the millisecond it saves one reader — it is what it does to the origin at the moment a hot tile crosses its `max-age`. A basemap tile over a capital city can be requested a few hundred times a second. Without a serve-stale rule every one of those requests becomes a cache miss the instant the entry expires, and each miss is a full render at the upstream WMS. The renderer sees a vertical wall of identical work, its worker pool saturates, response times climb past the proxy's `proxy_read_timeout`, and the timeouts convert a cache expiry into a partial outage. This is the classic cache stampede, and on a tile plane it is worse than on an HTML cache because the render cost per miss is measured in hundreds of milliseconds of CPU rather than a database round trip.
+
+With `stale-while-revalidate` plus `proxy_cache_lock`, the same expiry produces exactly one upstream fetch. The first request through the door takes the lock and triggers the background refresh; every other request in that window is answered from the stale entry immediately, at cache latency, and never touches the renderer at all. The two panels below contrast the upstream fan-out in each case for the same burst.
+
+<svg viewBox="0 0 840 302" role="img" aria-label="Two panels comparing origin load at the moment a hot tile expires. Without stale-while-revalidate, six near-simultaneous client requests all become cache misses and produce six concurrent renders at the upstream, each waiting hundreds of milliseconds. With stale-while-revalidate and a cache lock, the same six requests are served instantly from the stale entry and only one background revalidation reaches the upstream." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:840px;display:block;margin:1.5rem auto;">
+  <title>Upstream fan-out at expiry: blocking revalidation versus stale-while-revalidate</title>
+  <desc>Left panel: six client requests arrive at an expired cache entry, all six arrows continue to the upstream renderer, which is labelled six concurrent renders and a queue that grows. Right panel: the same six requests are answered from the stale entry with a single dashed arrow continuing to the upstream as one background revalidation.</desc>
+  <defs>
+    <marker id="swr-a" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto">
+      <polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.75"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="840" height="302" fill="var(--surface,#fff)"/>
+  <text x="210" y="22" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">WITHOUT stale-while-revalidate</text>
+  <text x="630" y="22" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">WITH stale-while-revalidate + cache lock</text>
+  <line x1="420" y1="34" x2="420" y2="292" stroke="currentColor" stroke-width="1" stroke-dasharray="4 5" opacity="0.35"/>
+  <!-- left: six requests -->
+  <rect x="18" y="42" width="120" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="78" y="64" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">6 requests</text>
+  <text x="78" y="80" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">in one burst</text>
+  <circle cx="48" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="78" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="108" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="48" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="78" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="108" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <text x="78" y="164" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">tile just crossed</text>
+  <text x="78" y="180" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">its max-age</text>
+  <rect x="158" y="42" width="104" height="150" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="158" y="42" width="104" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="210" y="110" text-anchor="middle" font-size="12.5" font-weight="600" fill="currentColor">cache</text>
+  <text x="210" y="130" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">6 x MISS</text>
+  <line x1="138" y1="117" x2="156" y2="117" stroke="currentColor" stroke-width="1.8" marker-end="url(#swr-a)" opacity="0.7"/>
+  <rect x="282" y="42" width="118" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="341" y="96" text-anchor="middle" font-size="12.5" font-weight="600" fill="currentColor">renderer</text>
+  <text x="341" y="118" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">6 concurrent</text>
+  <text x="341" y="134" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">GetMap renders</text>
+  <text x="341" y="156" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">queue grows</text>
+  <line x1="262" y1="103" x2="280" y2="103" stroke="currentColor" stroke-width="1.8" marker-end="url(#swr-a)" opacity="0.7"/>
+  <line x1="262" y1="117" x2="280" y2="117" stroke="currentColor" stroke-width="1.8" marker-end="url(#swr-a)" opacity="0.7"/>
+  <line x1="262" y1="131" x2="280" y2="131" stroke="currentColor" stroke-width="1.8" marker-end="url(#swr-a)" opacity="0.7"/>
+  <text x="210" y="222" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">every reader waits for a render</text>
+  <text x="210" y="240" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">p99 tracks renderer queue depth</text>
+  <text x="210" y="264" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">timeouts surface as 504s</text>
+  <!-- right: six requests -->
+  <rect x="438" y="42" width="120" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="498" y="64" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">6 requests</text>
+  <text x="498" y="80" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">in one burst</text>
+  <circle cx="468" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="498" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="528" cy="104" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="468" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="498" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <circle cx="528" cy="130" r="6" fill="var(--accent,#0d9488)" opacity="0.55"/>
+  <text x="498" y="164" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">same burst,</text>
+  <text x="498" y="180" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">same expiry</text>
+  <rect x="578" y="42" width="104" height="150" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="578" y="42" width="104" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="630" y="102" text-anchor="middle" font-size="12.5" font-weight="600" fill="currentColor">cache</text>
+  <text x="630" y="122" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">6 x UPDATING</text>
+  <text x="630" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">stale served</text>
+  <line x1="558" y1="117" x2="576" y2="117" stroke="currentColor" stroke-width="1.8" marker-end="url(#swr-a)" opacity="0.7"/>
+  <rect x="702" y="42" width="118" height="150" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="761" y="104" text-anchor="middle" font-size="12.5" font-weight="600" fill="currentColor">renderer</text>
+  <text x="761" y="126" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">1 background</text>
+  <text x="761" y="142" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">revalidation</text>
+  <line x1="682" y1="117" x2="700" y2="117" stroke="currentColor" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#swr-a)" opacity="0.65"/>
+  <text x="630" y="222" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">no reader waits for a render</text>
+  <text x="630" y="240" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">p99 stays at cache latency</text>
+  <text x="630" y="264" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">upstream load is flat across the expiry</text>
+</svg>
+
+The practical consequence is that the lock is not optional. `stale-while-revalidate` on its own still allows every concurrent miss to start its own background fetch, which reduces reader latency but leaves upstream load unchanged. It is the pairing of the two directives — serve stale to readers, admit exactly one revalidation — that flattens the load curve, and it is the pairing that the verification step below actually measures.
+
 ## Verification
 
 Validate the config parses and the headers behave under concurrency.
@@ -167,6 +244,62 @@ grep -c "UPDATING" /var/log/nginx/tiles_access.log
 ```
 
 A `Cache-Control` header carrying both directives, zero `5xx` under concurrent load, and a non-zero `UPDATING` count together confirm stale tiles are served instantly while revalidation runs behind them. If your OpenLayers clients live on another origin, pair this with correct cache-friendly CORS headers as covered in [Managing Cross-Domain CORS for OpenLayers Clients](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/geonode-vs-mapproxy-architecture-comparison/managing-cross-domain-cors-for-openlayers-clients/).
+
+## Choosing the two windows for a given layer
+
+`max-age` and `stale-while-revalidate` answer two different questions, and conflating them is the most common way this configuration goes wrong. `max-age` is a correctness statement: how long a tile may be served without anyone checking whether the underlying data moved. `stale-while-revalidate` is an availability statement: how far past that point you would still rather show a slightly old tile than show nothing. A layer can legitimately have a short `max-age` and a very long stale window — that combination says "refresh often, but never let a renderer outage become a blank map."
+
+Drive both numbers from how the layer is actually published rather than from a site-wide default. The decision below is the one to walk for each layer in the cache configuration.
+
+<svg viewBox="0 0 820 336" role="img" aria-label="A decision tree for choosing cache windows per layer. The first question asks how often the source data is republished. Layers republished on a fixed nightly or weekly cycle take a max-age just under the cycle and a long stale window. Layers republished continuously take a short max-age with a moderate stale window. Layers that must never show superseded data take a very short max-age and no stale window, with revalidation forced instead." xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:820px;display:block;margin:1.5rem auto;">
+  <title>Choosing max-age and stale-while-revalidate per layer</title>
+  <desc>A decision tree rooted at the question of publication cadence, branching into three leaves: scheduled republication, continuous republication, and legally current layers, each with a recommended pair of cache windows and the reason for it.</desc>
+  <defs>
+    <marker id="swr-b" markerWidth="9" markerHeight="6.5" refX="8.4" refY="3.25" orient="auto">
+      <polygon points="0 0, 9 3.25, 0 6.5" fill="currentColor" opacity="0.7"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="820" height="336" fill="var(--surface,#fff)"/>
+  <rect x="250" y="14" width="320" height="56" rx="8" fill="var(--accent,#0d9488)" opacity="0.08"/>
+  <rect x="250" y="14" width="320" height="56" rx="8" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
+  <text x="410" y="38" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">How is this layer republished?</text>
+  <text x="410" y="58" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">ask per layer, not per portal</text>
+  <path d="M300,70 L146,112" fill="none" stroke="currentColor" stroke-width="1.7" marker-end="url(#swr-b)" opacity="0.6"/>
+  <path d="M410,70 L410,112" fill="none" stroke="currentColor" stroke-width="1.7" marker-end="url(#swr-b)" opacity="0.6"/>
+  <path d="M520,70 L674,112" fill="none" stroke="currentColor" stroke-width="1.7" marker-end="url(#swr-b)" opacity="0.6"/>
+  <rect x="16" y="116" width="252" height="196" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="142" y="140" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">On a schedule</text>
+  <text x="142" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">nightly ETL, weekly imagery</text>
+  <line x1="40" y1="172" x2="244" y2="172" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="142" y="194" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">max-age just under</text>
+  <text x="142" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">the publication gap</text>
+  <text x="142" y="236" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">stale window: hours to a day</text>
+  <text x="142" y="266" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">the tile cannot go stale early,</text>
+  <text x="142" y="282" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">and an outage during the run</text>
+  <text x="142" y="298" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">never blanks the map</text>
+  <rect x="284" y="116" width="252" height="196" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="410" y="140" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Continuously</text>
+  <text x="410" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">sensor feeds, edited features</text>
+  <line x1="308" y1="172" x2="512" y2="172" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="410" y="194" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">short max-age</text>
+  <text x="410" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">minutes, not hours</text>
+  <text x="410" y="236" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">stale window: tens of minutes</text>
+  <text x="410" y="266" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">refresh often enough to track</text>
+  <text x="410" y="282" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">the feed, but keep a buffer</text>
+  <text x="410" y="298" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">wider than one render</text>
+  <rect x="552" y="116" width="252" height="196" rx="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+  <text x="678" y="140" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Must be current</text>
+  <text x="678" y="158" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">statutory or safety layers</text>
+  <line x1="576" y1="172" x2="780" y2="172" stroke="currentColor" stroke-width="1" opacity="0.35"/>
+  <text x="678" y="194" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">very short max-age</text>
+  <text x="678" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">no stale window</text>
+  <text x="678" y="236" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.8">revalidate before serving</text>
+  <text x="678" y="266" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">accept the latency cost and</text>
+  <text x="678" y="282" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">protect the origin with the</text>
+  <text x="678" y="298" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.78">lock alone</text>
+</svg>
+
+Two rules keep the numbers honest once they are set. First, the stale window must always be wider than the worst-case render time for that layer, or the background refresh will still be running when the stale entry expires and readers fall through to a blocking miss anyway — a seeding-heavy layer with a two-minute render needs minutes of stale headroom, not seconds. Second, publish the pair as configuration rather than as a header written by hand at the edge: MapProxy's expiry and the proxy's `Cache-Control` must agree, because whichever is shorter silently wins and the other becomes a comment. The [tuning MapProxy cache seeding for large extents](https://www.geospatialportal.org/core-portal-architecture-security-boundaries/geonode-vs-mapproxy-architecture-comparison/tuning-mapproxy-cache-seeding-for-large-extents/) guide covers the seeding side of that agreement, where the refresh is driven ahead of the expiry instead of by reader traffic.
 
 ## Troubleshooting matrix
 
