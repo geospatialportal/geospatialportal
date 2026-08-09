@@ -34,3 +34,14 @@ Thumbs.db
 
 # QA lock file
 .qa-ledger.json.lock
+
+# Internal working files — not part of the published site or its source.
+# They stay on disk (the QA tooling and the phase workflow read them) but are
+# deliberately untracked: planning notes, agent instructions, and the ledgers
+# that record QA/SEO runs on this machine.
+_plan/
+CLAUDE.md
+BUILD_CHECKLIST.md
+site_description_and_requirements.md
+.qa-ledger.json
+.seo-ledger.json
